@@ -427,46 +427,60 @@ class TestSyncTransactions:
 
         assert transaction_identity(first, "uid") == transaction_identity(second, "uid")
 
-    def test_creates_identical_identifierless_transactions_as_occurrences(self) -> None:
-        posted_payloads: list[dict[str, Any]] = []
-        remote_transactions: list[dict[str, Any]] = []
-
+    def test_filters_transactions_without_non_empty_transaction_id(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.method == "GET" and request.url.path.endswith("/42"):
                 return httpx.Response(200, json={"id": 42, "currency_code": "NOK"})
             if request.method == "GET":
-                return httpx.Response(200, json=remote_transactions)
-            payload = json.loads(request.content)
-            posted_payloads.append(payload)
-            created = {"id": len(posted_payloads), **payload}
-            remote_transactions.append(created)
-            return httpx.Response(201, json=created)
+                return httpx.Response(200, json=[])
+            raise AssertionError("Transactions without IDs must not be created")
 
-        transaction = _transaction(transaction_id=None, entry_reference=None)
-        base_identity = transaction_identity(transaction, "uid")
+        missing = _transaction(
+            transaction_id=None,
+            entry_reference="2026-09-18-0",
+        )
+        whitespace = _transaction(
+            transaction_id="   ",
+            entry_reference="2026-09-18-1",
+        )
         with _client(httpx.MockTransport(handler)) as http_client:
             result = sync_transactions(
                 PocketSmithClient(http_client),
                 account_id=42,
                 account_uid="uid",
-                transactions=[transaction, transaction.model_copy(deep=True)],
-                start_date=date(2026, 9, 1),
-                end_date=date(2026, 9, 19),
-            )
-            retry_result = sync_transactions(
-                PocketSmithClient(http_client),
-                account_id=42,
-                account_uid="uid",
-                transactions=[transaction, transaction.model_copy(deep=True)],
+                transactions=[missing, whitespace],
                 start_date=date(2026, 9, 1),
                 end_date=date(2026, 9, 19),
             )
 
-        assert result.created == 2
+        assert result.created == 0
         assert result.duplicates == 0
-        assert retry_result.created == 0
-        assert retry_result.duplicates == 2
-        assert [payload["memo"] for payload in posted_payloads] == [
-            base_identity,
-            f"{base_identity}:2",
-        ]
+        assert result.missing_transaction_ids == (missing, whitespace)
+
+    def test_does_not_report_missing_id_when_entry_reference_is_duplicate(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET" and request.url.path.endswith("/42"):
+                return httpx.Response(200, json={"id": 42, "currency_code": "NOK"})
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json=[{"id": 1, "memo": "persfin:2026-09-18-0"}],
+                )
+            raise AssertionError("Duplicate transaction must not be created")
+
+        transaction = _transaction(
+            transaction_id=None,
+            entry_reference="2026-09-18-0",
+        )
+        with _client(httpx.MockTransport(handler)) as http_client:
+            result = sync_transactions(
+                PocketSmithClient(http_client),
+                account_id=42,
+                account_uid="uid",
+                transactions=[transaction],
+                start_date=date(2026, 9, 1),
+                end_date=date(2026, 9, 19),
+            )
+
+        assert result.duplicates == 1
+        assert result.missing_transaction_ids == ()

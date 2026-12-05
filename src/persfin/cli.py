@@ -837,6 +837,16 @@ def _export_transactions_to_csv(
 
 
 def _print_pocketsmith_result(result: PocketSmithSyncResult) -> None:
+    for transaction in result.missing_transaction_ids:
+        print(
+            "   -> PocketSmith: skipped transaction missing transaction_id: "
+            f"{transaction.booking_date or '???'} "
+            f"{transaction.transaction_amount.amount} "
+            f"{transaction.transaction_amount.currency} "
+            f"{transaction.credit_debit_indicator or '???'} "
+            f"{transaction_description(transaction)} "
+            f"(entry_reference: {transaction.entry_reference or 'n/a'})"
+        )
     first_created_date = (
         result.first_created_date.isoformat()
         if result.first_created_date is not None
@@ -853,7 +863,8 @@ def _print_pocketsmith_result(result: PocketSmithSyncResult) -> None:
         f"(first date: {first_created_date}, last date: {last_created_date}), "
         f"{result.duplicates} duplicate(s), "
         f"{result.pending} pending, "
-        f"{result.invalid} invalid"
+        f"{result.invalid} invalid, "
+        f"{len(result.missing_transaction_ids)} missing transaction_id"
     )
 
 

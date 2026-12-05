@@ -146,6 +146,12 @@ Uploaded transactions retain a stable Enable Banking identity in PocketSmith's
 memo field, so retries skip transactions already created, including after a
 partially failed run.
 
+Example:
+
+```bash
+uv run persfin-cli -fd 2026-09-04 --pocketsmith --debug
+```
+
 ### Stored CLI configuration
 
 Bank, account, and PocketSmith selections are stored in

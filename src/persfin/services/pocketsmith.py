@@ -47,6 +47,7 @@ class PocketSmithSyncResult:
     duplicates: int = 0
     pending: int = 0
     invalid: int = 0
+    missing_transaction_ids: tuple[Transaction, ...] = ()
     existing_transactions: tuple[PocketSmithTransaction, ...] = ()
 
 
@@ -123,7 +124,9 @@ class PocketSmithClient:
 
 def transaction_identity(transaction: Transaction, account_uid: str) -> str:
     """Return a stable PocketSmith memo for a bank transaction."""
-    source_id = transaction.transaction_id or transaction.entry_reference
+    source_id = (
+        transaction.transaction_id.strip() if transaction.transaction_id else None
+    ) or transaction.entry_reference
     if source_id:
         return f"persfin:{source_id}"
 
@@ -164,6 +167,7 @@ def sync_transactions(
     identities = {transaction.memo for transaction in existing if transaction.memo}
     fallback_occurrences: dict[str, int] = {}
     created_dates: list[date] = []
+    missing_transaction_ids: list[Transaction] = []
     created = duplicates = pending = invalid = 0
 
     for transaction in transactions:
@@ -199,6 +203,9 @@ def sync_transactions(
         if identity in identities:
             duplicates += 1
             continue
+        if not transaction.transaction_id or not transaction.transaction_id.strip():
+            missing_transaction_ids.append(transaction)
+            continue
 
         payload: dict[str, Any] = {
             "payee": transaction_description(transaction),
@@ -221,6 +228,7 @@ def sync_transactions(
         duplicates=duplicates,
         pending=pending,
         invalid=invalid,
+        missing_transaction_ids=tuple(missing_transaction_ids),
         existing_transactions=tuple(existing),
     )
 
