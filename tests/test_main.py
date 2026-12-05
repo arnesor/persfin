@@ -86,9 +86,7 @@ class TestSessionStore:
 
 
 class TestListBanks:
-    def test_returns_bank_list(
-        self, client: TestClient, mocker: MockerFixture
-    ) -> None:
+    def test_returns_bank_list(self, client: TestClient, mocker: MockerFixture) -> None:
         mocker.patch(
             "persfin.api.banks.get_aspsps",
             return_value=AspspsResponse(aspsps=[Aspsp(name="TestBank", country="NO")]),
@@ -131,9 +129,7 @@ class TestListBanks:
 
 
 class TestConnect:
-    def test_returns_auth_url(
-        self, client: TestClient, mocker: MockerFixture
-    ) -> None:
+    def test_returns_auth_url(self, client: TestClient, mocker: MockerFixture) -> None:
         mocker.patch(
             "persfin.api.auth.start_auth",
             return_value=AuthStartResult(
@@ -237,7 +233,8 @@ class TestCallback:
         self, client: TestClient, mocker: MockerFixture
     ) -> None:
         mocker.patch(
-            "persfin.api.auth.create_session", side_effect=httpx.HTTPError("token expired")
+            "persfin.api.auth.create_session",
+            side_effect=httpx.HTTPError("token expired"),
         )
 
         response = client.get("/callback?code=bad-code")
@@ -327,7 +324,8 @@ class TestAccountBalances:
         mocker: MockerFixture,
     ) -> None:
         mocker.patch(
-            "persfin.api.accounts.get_balances", side_effect=httpx.HTTPError("timed out")
+            "persfin.api.accounts.get_balances",
+            side_effect=httpx.HTTPError("timed out"),
         )
 
         response = authed_client.get("/accounts/uid-abc123/balances")

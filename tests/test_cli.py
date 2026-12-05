@@ -332,6 +332,32 @@ class TestPocketSmithOutput:
             in capsys.readouterr().out
         )
 
+    def test_prints_every_transaction_filtered_for_missing_id(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        missing = Transaction.model_validate(
+            {
+                "entry_reference": "2026-09-18-0",
+                "booking_date": "2026-09-18",
+                "transaction_amount": {"amount": "12.50", "currency": "NOK"},
+                "credit_debit_indicator": "DBIT",
+                "status": "BOOK",
+                "remittance_information": ["Coffee shop"],
+            }
+        )
+
+        _print_pocketsmith_result(
+            PocketSmithSyncResult(missing_transaction_ids=(missing,))
+        )
+
+        output = capsys.readouterr().out
+        assert (
+            "skipped transaction missing transaction_id: "
+            "2026-09-18 12.50 NOK DBIT Coffee shop "
+            "(entry_reference: 2026-09-18-0)" in output
+        )
+        assert "1 missing transaction_id" in output
+
     def test_empty_source_account_still_prints_zero_result(
         self, tmp_path: Path, mocker, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -375,9 +401,7 @@ class TestPocketSmithOutput:
                 "credit_debit_indicator": "DBIT",
                 "status": "BOOK",
                 "remittance_information": ["Lønn"],
-                "creditor_account": {
-                    "other": {"identification": "95231670387"}
-                },
+                "creditor_account": {"other": {"identification": "95231670387"}},
             }
         )
         mocker.patch(

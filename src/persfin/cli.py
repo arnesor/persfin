@@ -622,9 +622,7 @@ def _export_transactions_to_csv(
             )
             safe_name = account.display_name.replace("/", "_").replace("\\", "_")
             account_start_date = (
-                sync_start_date
-                if destination_id is not None
-                else default_start_date
+                sync_start_date if destination_id is not None else default_start_date
             )
             assert account_start_date is not None
             date_from = account_start_date.isoformat()
@@ -706,9 +704,7 @@ def _export_transactions_to_csv(
                     "currency": transaction.transaction_amount.currency,
                     "credit_debit_indicator": transaction.credit_debit_indicator,
                     "status": transaction.status,
-                    "remittance_information": (
-                        transaction_description(transaction)
-                    ),
+                    "remittance_information": (transaction_description(transaction)),
                 }
                 for transaction in transactions
             ]
@@ -746,9 +742,7 @@ def _export_transactions_to_csv(
                 print(
                     f"  (No transactions fetched for {account.display_name} - skipping CSV)"
                 )
-                if (
-                    pocketsmith is not None and destination_id is not None
-                ):
+                if pocketsmith is not None and destination_id is not None:
                     if fetch_error is None:
                         _print_pocketsmith_result(PocketSmithSyncResult())
                     else:
@@ -772,13 +766,10 @@ def _export_transactions_to_csv(
             df.write_csv(csv_path)
             print(f"   -> Wrote {df.height} row(s) to {csv_path}")
 
-            if (
-                pocketsmith is not None and destination_id is not None
-            ):
+            if pocketsmith is not None and destination_id is not None:
                 assert sync_start_date is not None
                 pocketsmith_debug_path = (
-                    output_dir
-                    / f"pocketsmith_{destination_id}_debug.csv"
+                    output_dir / f"pocketsmith_{destination_id}_debug.csv"
                 )
                 pocketsmith_debug_count = 0
                 pocketsmith_debug_written = False
@@ -837,6 +828,16 @@ def _export_transactions_to_csv(
 
 
 def _print_pocketsmith_result(result: PocketSmithSyncResult) -> None:
+    for transaction in result.missing_transaction_ids:
+        print(
+            "   -> PocketSmith: skipped transaction missing transaction_id: "
+            f"{transaction.booking_date or '???'} "
+            f"{transaction.transaction_amount.amount} "
+            f"{transaction.transaction_amount.currency} "
+            f"{transaction.credit_debit_indicator or '???'} "
+            f"{transaction_description(transaction)} "
+            f"(entry_reference: {transaction.entry_reference or 'n/a'})"
+        )
     first_created_date = (
         result.first_created_date.isoformat()
         if result.first_created_date is not None
@@ -853,7 +854,8 @@ def _print_pocketsmith_result(result: PocketSmithSyncResult) -> None:
         f"(first date: {first_created_date}, last date: {last_created_date}), "
         f"{result.duplicates} duplicate(s), "
         f"{result.pending} pending, "
-        f"{result.invalid} invalid"
+        f"{result.invalid} invalid, "
+        f"{len(result.missing_transaction_ids)} missing transaction_id"
     )
 
 
@@ -1058,9 +1060,7 @@ def run_cli(
         timeout=30,
     ) as http_client:
         pocketsmith_client = PocketSmithClient(http_client)
-        mappings = _resolve_pocketsmith_mappings(
-            config, sessions, pocketsmith_client
-        )
+        mappings = _resolve_pocketsmith_mappings(config, sessions, pocketsmith_client)
         sync_config = PocketSmithSyncConfig(
             client=pocketsmith_client,
             mappings=mappings,

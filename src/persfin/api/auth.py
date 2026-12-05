@@ -54,7 +54,9 @@ def callback(
         session.session_id,
         len(session.accounts),
     )
-    account_list = "".join(f"<li><code>{escape(a.uid)}</code></li>" for a in session.accounts)
+    account_list = "".join(
+        f"<li><code>{escape(a.uid)}</code></li>" for a in session.accounts
+    )
     html = f"""
     <html><body>
     <h2>✅ Connected!</h2>
@@ -65,6 +67,10 @@ def callback(
     """
     html_response = HTMLResponse(content=html)
     html_response.set_cookie(
-        key="session_id", value=session.session_id, httponly=True, samesite="lax", secure=True
+        key="session_id",
+        value=session.session_id,
+        httponly=True,
+        samesite="lax",
+        secure=True,
     )
     return html_response
