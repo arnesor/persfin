@@ -129,9 +129,7 @@ def save_cli_config(config: CliConfig, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":
         path.parent.chmod(0o700)
-    content = json.dumps(
-        config.model_dump(mode="json"), indent=2, ensure_ascii=False
-    )
+    content = json.dumps(config.model_dump(mode="json"), indent=2, ensure_ascii=False)
     temporary_path: Path | None = None
     try:
         descriptor, temporary_name = tempfile.mkstemp(

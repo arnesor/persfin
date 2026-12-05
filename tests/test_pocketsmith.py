@@ -400,11 +400,7 @@ class TestSyncTransactions:
     def test_counterparty_enrichment_does_not_change_fallback_identity(self) -> None:
         transaction = _transaction(transaction_id=None, entry_reference=None)
         enriched = transaction.model_copy(
-            update={
-                "creditor_account": {
-                    "other": {"identification": "95231670387"}
-                }
-            }
+            update={"creditor_account": {"other": {"identification": "95231670387"}}}
         )
 
         assert transaction_identity(transaction, "uid") == transaction_identity(

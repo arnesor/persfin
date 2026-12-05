@@ -122,6 +122,7 @@ class PocketSmithClient:
         response.raise_for_status()
         return PocketSmithTransaction.model_validate(response.json())
 
+
 def transaction_identity(transaction: Transaction, account_uid: str) -> str:
     """Return a stable PocketSmith memo for a bank transaction."""
     source_id = (

@@ -401,9 +401,7 @@ class TestPocketSmithOutput:
                 "credit_debit_indicator": "DBIT",
                 "status": "BOOK",
                 "remittance_information": ["Lønn"],
-                "creditor_account": {
-                    "other": {"identification": "95231670387"}
-                },
+                "creditor_account": {"other": {"identification": "95231670387"}},
             }
         )
         mocker.patch(
