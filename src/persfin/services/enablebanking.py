@@ -59,7 +59,7 @@ def start_auth(
 ) -> AuthStartResult:
     """Start the authorisation flow for a bank.
 
-    Computes and sends the consent ``valid_until`` capped to the bank's
+    Requests the longest consent the bank allows, from its
     ``maximum_consent_validity`` (if known). Returns the redirect URL together
     with the exact ``valid_until`` datetime that was sent, so callers can store
     it precisely rather than recomputing it independently.
@@ -76,9 +76,8 @@ def start_auth(
     """
     s = get_settings()
     if maximum_consent_validity is not None:
-        max_delta = timedelta(seconds=maximum_consent_validity)
-        default_delta = timedelta(days=90)
-        delta = min(max_delta, default_delta)
+        # Stay just inside the limit in case the clocks differ slightly.
+        delta = timedelta(seconds=maximum_consent_validity) - timedelta(minutes=5)
     else:
         delta = timedelta(days=90)
     valid_until = datetime.now(UTC) + delta

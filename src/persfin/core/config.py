@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     pocketsmith_cutover_date: date | None = None
     pocketsmith_api_origin: str = "https://api.pocketsmith.com/v2"
 
+    # Unattended sync: alerts, health signal, and where `login` copies sessions.
+    ntfy_url: SecretStr | None = None
+    healthcheck_url: SecretStr | None = None
+    sync_host: str | None = None
+
 
 @functools.cache
 def get_settings() -> Settings:

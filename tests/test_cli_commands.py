@@ -1,6 +1,9 @@
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
+import pytest
 from typer.testing import CliRunner
 
 from persfin.cli import _cache_key, _save_session_cache, cli_app
@@ -11,7 +14,14 @@ from persfin.core.cli_config import (
     SelectedBank,
     save_cli_config,
 )
-from persfin.schemas.schemas import BankSession
+from persfin.core.config import Settings
+from persfin.schemas.schemas import (
+    AccountIdentification,
+    AccountRef,
+    Amount,
+    BankSession,
+    Transaction,
+)
 
 runner = CliRunner()
 
@@ -137,3 +147,112 @@ def test_list_malformed_sessions_does_not_expose_contents(
     assert result.exit_code == 0
     assert "recognizable-secret" not in result.stdout
     assert "Could not read session cache" in result.stdout
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_migrate_memos_changes_pocketsmith_only_with_apply(
+    monkeypatch, tmp_path: Path, apply: bool
+) -> None:
+    config_path, _ = _configure_paths(monkeypatch, tmp_path)
+    save_cli_config(_config(), config_path)
+    account = AccountRef(
+        uid="uid", account_id=AccountIdentification(iban="NO11111111111")
+    )
+    session = BankSession(
+        aspsp_name="TestBank",
+        aspsp_country="NO",
+        session_id="secret-session-id",
+        accounts=[account],
+        valid_until=datetime.now(UTC) + timedelta(days=1),
+    )
+    _save_session_cache({_cache_key("TestBank", "NO"): session})
+    transaction = Transaction(
+        transaction_id="t1",
+        entry_reference="r1",
+        booking_date="2026-10-02",
+        transaction_amount=Amount(amount="1.00", currency="NOK"),
+        status="BOOK",
+    )
+    monkeypatch.setattr(
+        "persfin.cli._fetch_all_transactions", lambda *args: [transaction]
+    )
+    writes: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"id": 7, "memo": "persfin:t1"}])
+        writes.append(request)
+        return httpx.Response(200, json={"id": 7})
+
+    monkeypatch.setattr(
+        "persfin.cli._pocketsmith_http_client",
+        lambda: httpx.Client(
+            base_url="https://pocketsmith.test", transport=httpx.MockTransport(handler)
+        ),
+    )
+
+    result = runner.invoke(
+        cli_app,
+        ["migrate-memos", "-fd", "2026-10-01", *(["--apply"] if apply else [])],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "1 to update" in result.output
+    assert len(writes) == int(apply)
+    assert len(list(tmp_path.glob("memo_backup_42_*.csv"))) == int(apply)
+
+
+def test_migrate_memos_stops_without_valid_session(monkeypatch, tmp_path: Path) -> None:
+    config_path, _ = _configure_paths(monkeypatch, tmp_path)
+    save_cli_config(_config(), config_path)
+
+    result = runner.invoke(cli_app, ["migrate-memos", "-fd", "2026-10-01"])
+
+    assert result.exit_code == 1
+    assert "nothing was changed" in result.output
+
+
+def test_migrate_memos_reports_rate_limit(monkeypatch, tmp_path: Path) -> None:
+    _configure_paths(monkeypatch, tmp_path)
+
+    def limited(*args: object) -> None:
+        request = httpx.Request("GET", "https://bank.test/accounts/secret-uid")
+        raise httpx.HTTPStatusError(
+            "limited", request=request, response=httpx.Response(429, request=request)
+        )
+
+    monkeypatch.setattr("persfin.cli._migrate_memos", limited)
+
+    result = runner.invoke(cli_app, ["migrate-memos", "-fd", "2026-10-01"])
+
+    assert result.exit_code == 1
+    assert "6 hours" in result.output
+    assert "secret-uid" not in result.output
+
+
+@pytest.mark.parametrize("returncode", [0, 255])
+def test_login_push_only_copies_session_over_ssh(
+    monkeypatch, tmp_path: Path, returncode: int
+) -> None:
+    _, cache_path = _configure_paths(monkeypatch, tmp_path)
+    _save_session()
+    monkeypatch.setattr(
+        "persfin.core.config.get_settings",
+        lambda: Settings(
+            app_id="test", pem_file=Path("dummy.pem"), sync_host="persfin@pi"
+        ),
+    )
+    calls: list[tuple[list[str], bytes]] = []
+
+    def run(command: list[str], **kwargs: bytes) -> subprocess.CompletedProcess[bytes]:
+        calls.append((command, kwargs["input"]))
+        return subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr("persfin.cli.subprocess.run", run)
+
+    result = runner.invoke(cli_app, ["login", "--push-only"])
+
+    assert calls[0][0][:3] == ["ssh", "--", "persfin@pi"]
+    assert calls[0][1] == cache_path.read_bytes()
+    assert result.exit_code == (0 if returncode == 0 else 1)
+    assert ("Copying failed" in result.output) == (returncode != 0)

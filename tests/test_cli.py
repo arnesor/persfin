@@ -346,17 +346,15 @@ class TestPocketSmithOutput:
             }
         )
 
-        _print_pocketsmith_result(
-            PocketSmithSyncResult(missing_transaction_ids=(missing,))
-        )
+        _print_pocketsmith_result(PocketSmithSyncResult(missing_ids=(missing,)))
 
         output = capsys.readouterr().out
         assert (
-            "skipped transaction missing transaction_id: "
+            "skipped transaction missing a stable ID: "
             "2026-09-18 12.50 NOK DBIT Coffee shop "
             "(entry_reference: 2026-09-18-0)" in output
         )
-        assert "1 missing transaction_id" in output
+        assert "1 missing a stable ID" in output
 
     def test_empty_source_account_still_prints_zero_result(
         self, tmp_path: Path, mocker, capsys: pytest.CaptureFixture[str]

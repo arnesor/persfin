@@ -22,6 +22,8 @@ from persfin.core.session_store import SessionStore
 from persfin.schemas.schemas import (
     AccountIdentification,
     AccountRef,
+    Aspsp,
+    AspspsResponse,
     AuthStartResult,
     BankSession,
     SessionResponse,
@@ -214,6 +216,14 @@ def test_missing_session_reauthenticates_configured_bank(
     store = SessionStore()
     monkeypatch.setattr("persfin.cli.get_store", lambda: store)
     mocker.patch("persfin.cli._start_server_thread")
+    mocker.patch(
+        "persfin.cli.get_aspsps",
+        return_value=AspspsResponse(
+            aspsps=[
+                Aspsp(name="TestBank", country="NO", maximum_consent_validity=15552000)
+            ]
+        ),
+    )
     start_auth = mocker.patch(
         "persfin.cli.start_auth",
         return_value=AuthStartResult(
@@ -233,5 +243,6 @@ def test_missing_session_reauthenticates_configured_bank(
     run_cli()
 
     start_auth.assert_called_once()
+    assert start_auth.call_args.kwargs["maximum_consent_validity"] == 15552000
     assert cache_path.exists()
     assert export.call_args.args[0][0].accounts == [account]
