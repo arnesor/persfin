@@ -1,0 +1,16 @@
+[Unit]
+Description=Sync bank transactions to PocketSmith
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=persfin
+WorkingDirectory=/home/persfin/persfin
+ExecStart=/home/persfin/persfin/.venv/bin/persfin-cli sync
+TimeoutStartSec=30min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/persfin/.persfin

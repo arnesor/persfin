@@ -23,13 +23,17 @@ import asyncio
 import csv
 import json
 import os
+import shlex
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -49,6 +53,7 @@ from persfin.core.cli_config import (
     normalize_account_number,
     save_cli_config,
 )
+from persfin.core.run_lock import RunInProgressError, exclusive_run
 from persfin.core.session_store import get_store
 from persfin.main import app
 from persfin.schemas.schemas import (
@@ -56,6 +61,7 @@ from persfin.schemas.schemas import (
     BankSession,
     SessionResponse,
     Transaction,
+    TransactionsResponse,
 )
 from persfin.services.enablebanking import (
     get_aspsps,
@@ -63,13 +69,18 @@ from persfin.services.enablebanking import (
     get_transactions,
     start_auth,
 )
+from persfin.services.merchant import merchant_details
 from persfin.services.pocketsmith import (
+    MemoUpdate,
+    MerchantUpdate,
     PocketSmithClient,
     PocketSmithSyncResult,
     PocketSmithTransaction,
     PocketSmithTransactionAccount,
+    PossibleDuplicatesError,
+    plan_memo_migration,
+    plan_merchant_updates,
     sync_transactions,
-    transaction_description,
 )
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -704,7 +715,7 @@ def _export_transactions_to_csv(
                     "currency": transaction.transaction_amount.currency,
                     "credit_debit_indicator": transaction.credit_debit_indicator,
                     "status": transaction.status,
-                    "remittance_information": (transaction_description(transaction)),
+                    "remittance_information": (merchant_details(transaction).merchant),
                 }
                 for transaction in transactions
             ]
@@ -828,14 +839,14 @@ def _export_transactions_to_csv(
 
 
 def _print_pocketsmith_result(result: PocketSmithSyncResult) -> None:
-    for transaction in result.missing_transaction_ids:
+    for transaction in result.missing_ids:
         print(
-            "   -> PocketSmith: skipped transaction missing transaction_id: "
+            "   -> PocketSmith: skipped transaction missing a stable ID: "
             f"{transaction.booking_date or '???'} "
             f"{transaction.transaction_amount.amount} "
             f"{transaction.transaction_amount.currency} "
             f"{transaction.credit_debit_indicator or '???'} "
-            f"{transaction_description(transaction)} "
+            f"{merchant_details(transaction).merchant} "
             f"(entry_reference: {transaction.entry_reference or 'n/a'})"
         )
     first_created_date = (
@@ -855,7 +866,7 @@ def _print_pocketsmith_result(result: PocketSmithSyncResult) -> None:
         f"{result.duplicates} duplicate(s), "
         f"{result.pending} pending, "
         f"{result.invalid} invalid, "
-        f"{len(result.missing_transaction_ids)} missing transaction_id"
+        f"{len(result.missing_ids)} missing a stable ID"
     )
 
 
@@ -927,6 +938,80 @@ config_app = typer.Typer(help="List or clear persistent CLI configuration.")
 cli_app.add_typer(config_app, name="config")
 
 
+def _lock_file() -> Path:
+    """Return the lock shared by everything that writes to PocketSmith."""
+    return _CONFIG_FILE.with_suffix(".lock")
+
+
+def _pocketsmith_http_client() -> httpx.Client:
+    """Return an authenticated PocketSmith HTTP client owned by the caller."""
+    from persfin.core.config import get_settings
+
+    settings = get_settings()
+    developer_key = settings.pocketsmith_developer_key
+    if developer_key is None:
+        raise typer.BadParameter(
+            "Missing PocketSmith configuration: POCKETSMITH_DEVELOPER_KEY",
+            param_hint="--pocketsmith",
+        )
+    return httpx.Client(
+        base_url=settings.pocketsmith_api_origin,
+        headers={"X-Developer-Key": developer_key.get_secret_value()},
+        timeout=30,
+    )
+
+
+def _authenticate(banks: list[BankToAuth], cache: dict[str, BankSession]) -> None:
+    """Log in to each bank in the browser and save the new sessions."""
+    store = get_store()
+    limits = {
+        _cache_key(bank.aspsp_name, bank.aspsp_country): bank.maximum_consent_validity
+        for bank in banks
+    }
+    for country in {
+        bank.aspsp_country for bank in banks if bank.maximum_consent_validity is None
+    }:
+        for aspsp in get_aspsps(country=country).aspsps:
+            key = _cache_key(aspsp.name, aspsp.country)
+            if key in limits:
+                limits[key] = aspsp.maximum_consent_validity
+    _start_server_thread()
+
+    for bank in banks:
+        known_ids = store.ids()
+        key = _cache_key(bank.aspsp_name, bank.aspsp_country)
+        auth_result = start_auth(
+            aspsp_name=bank.aspsp_name,
+            aspsp_country=bank.aspsp_country,
+            maximum_consent_validity=limits.get(key),
+        )
+
+        print(f"\nOpening browser for {bank.aspsp_name}...")
+        print(f"  URL: {auth_result.url}")
+        if bank.aspsp_name == "Mock ASPSP":
+            print("  (Mock ASPSP: make sure you are signed in at enablebanking.com)")
+        print("  Waiting up to 10 minutes for you to complete the login...")
+        webbrowser.open(auth_result.url)
+
+        new_session_id = _wait_for_new_session(known_ids, timeout=600)
+        new_session = store.get(new_session_id)
+        assert new_session is not None
+
+        cache[key] = BankSession(
+            aspsp_name=bank.aspsp_name,
+            aspsp_country=bank.aspsp_country,
+            session_id=new_session.session_id,
+            accounts=new_session.accounts,
+            valid_until=auth_result.valid_until,
+        )
+        print(
+            f"  ✓ Authenticated with {bank.aspsp_name}"
+            f" (session valid until {auth_result.valid_until.date()})"
+        )
+
+    _save_session_cache(cache)
+
+
 def run_cli(
     from_date: str | None = None,
     pocketsmith: bool = False,
@@ -972,43 +1057,7 @@ def run_cli(
         )
 
     if banks_to_auth:
-        _start_server_thread()
-
-        for bank in banks_to_auth:
-            known_ids = store.ids()
-            auth_result = start_auth(
-                aspsp_name=bank.aspsp_name,
-                aspsp_country=bank.aspsp_country,
-                maximum_consent_validity=bank.maximum_consent_validity,
-            )
-
-            print(f"\nOpening browser for {bank.aspsp_name}...")
-            print(f"  URL: {auth_result.url}")
-            if bank.aspsp_name == "Mock ASPSP":
-                print(
-                    "  (Mock ASPSP: make sure you are signed in at enablebanking.com)"
-                )
-            print("  Waiting up to 10 minutes for you to complete the login...")
-            webbrowser.open(auth_result.url)
-
-            new_session_id = _wait_for_new_session(known_ids, timeout=600)
-            new_session = store.get(new_session_id)
-            assert new_session is not None
-
-            key = _cache_key(bank.aspsp_name, bank.aspsp_country)
-            all_cached[key] = BankSession(
-                aspsp_name=bank.aspsp_name,
-                aspsp_country=bank.aspsp_country,
-                session_id=new_session.session_id,
-                accounts=new_session.accounts,
-                valid_until=auth_result.valid_until,
-            )
-            print(
-                f"  ✓ Authenticated with {bank.aspsp_name}"
-                f" (session valid until {auth_result.valid_until.date()})"
-            )
-
-        _save_session_cache(all_cached)
+        _authenticate(banks_to_auth, all_cached)
 
     if setup_banks is not None:
         config.enable_banking.banks = []
@@ -1036,29 +1085,15 @@ def run_cli(
 
     from persfin.core.config import get_settings
 
-    settings = get_settings()
-    developer_key = settings.pocketsmith_developer_key
-    cutover_date = settings.pocketsmith_cutover_date
-    missing: list[str] = []
-    if developer_key is None:
-        missing.append("POCKETSMITH_DEVELOPER_KEY")
-    if missing:
-        raise typer.BadParameter(
-            f"Missing PocketSmith configuration: {', '.join(missing)}",
-            param_hint="--pocketsmith",
-        )
-    assert developer_key is not None
+    http_client_context = _pocketsmith_http_client()
+    cutover_date = get_settings().pocketsmith_cutover_date
     if cutover_date is not None and cutover_date > date.today():
         raise typer.BadParameter(
             "POCKETSMITH_CUTOVER_DATE must be today or earlier.",
             param_hint="--pocketsmith",
         )
 
-    with httpx.Client(
-        base_url=settings.pocketsmith_api_origin,
-        headers={"X-Developer-Key": developer_key.get_secret_value()},
-        timeout=30,
-    ) as http_client:
+    with http_client_context as http_client:
         pocketsmith_client = PocketSmithClient(http_client)
         mappings = _resolve_pocketsmith_mappings(config, sessions, pocketsmith_client)
         sync_config = PocketSmithSyncConfig(
@@ -1066,13 +1101,14 @@ def run_cli(
             mappings=mappings,
             cutover_date=cutover_date,
         )
-        _export_transactions_to_csv(
-            sessions,
-            from_date=parsed_date,
-            output_dir=_DATA_DIR,
-            pocketsmith=sync_config,
-            debug=debug,
-        )
+        with exclusive_run(_lock_file()):
+            _export_transactions_to_csv(
+                sessions,
+                from_date=parsed_date,
+                output_dir=_DATA_DIR,
+                pocketsmith=sync_config,
+                debug=debug,
+            )
 
 
 @cli_app.callback(invoke_without_command=True)
@@ -1097,7 +1133,361 @@ def cli(
 ) -> None:
     """Run transaction export when no management subcommand is supplied."""
     if ctx.invoked_subcommand is None:
-        run_cli(from_date=from_date, pocketsmith=pocketsmith, debug=debug)
+        try:
+            run_cli(from_date=from_date, pocketsmith=pocketsmith, debug=debug)
+        except (PossibleDuplicatesError, RunInProgressError) as exc:
+            print(f"\nStopped: {exc}")
+            raise typer.Exit(code=1) from exc
+
+
+@cli_app.command("sync")
+def sync(
+    from_date: Annotated[
+        str | None,
+        typer.Option("--from-date", "-fd", help="Override the automatic start date."),
+    ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Run even if today's sync succeeded.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show counts without uploading.")
+    ] = False,
+) -> None:
+    """Sync to PocketSmith without prompts, for scheduled runs."""
+    from persfin.core.config import get_settings
+    from persfin.services.alerts import send_alert, signal_healthy
+    from persfin.unattended import SyncJob, run_sync
+
+    start_date = _validate_from_date(from_date)
+    try:
+        config = load_cli_config(_CONFIG_FILE)
+    except ValueError as exc:
+        # An empty configuration makes the sync fail with an alert.
+        print(exc)
+        config = CliConfig()
+    settings = get_settings()
+    code = run_sync(
+        SyncJob(
+            config=config,
+            sessions=_load_session_cache(),
+            state_file=_CACHE_DIR / f"sync_state_{settings.app_id}.json",
+            log_dir=_CACHE_DIR / "logs",
+            lock_file=_lock_file(),
+            cutover_date=settings.pocketsmith_cutover_date,
+            open_pocketsmith=_pocketsmith_http_client,
+            fetch=_fetch_all_transactions,
+            match_account=_match_configured_account,
+            alert=send_alert,
+            signal_healthy=signal_healthy,
+        ),
+        from_date=start_date,
+        force=force,
+        dry_run=dry_run,
+    )
+    raise typer.Exit(code=code)
+
+
+@cli_app.command("login")
+def login(
+    push_only: Annotated[
+        bool,
+        typer.Option("--push-only", help="Copy the current session without a login."),
+    ] = False,
+) -> None:
+    """Renew the bank login and copy the session to the sync host."""
+    from persfin.core.config import get_settings
+
+    if not push_only:
+        try:
+            config = load_cli_config(_CONFIG_FILE)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="config") from exc
+        if not config.enable_banking.banks:
+            print("No bank is configured. Run persfin-cli first.")
+            raise typer.Exit(code=1)
+        _authenticate(
+            [
+                BankToAuth(bank.aspsp_name, bank.aspsp_country, None)
+                for bank in config.enable_banking.banks
+            ],
+            _load_session_cache(),
+        )
+    host = get_settings().sync_host
+    if host is None:
+        print("SYNC_HOST is not set, so the session was not copied anywhere.")
+        raise typer.Exit(code=1 if push_only else 0)
+    if not _push_session_cache(host):
+        print("Copying failed. Try again with: persfin-cli login --push-only")
+        raise typer.Exit(code=1)
+    print(f"Session copied to {host}.")
+
+
+def _push_session_cache(host: str) -> bool:
+    """Atomically copy the session cache to *host* over SSH."""
+    target = shlex.quote(_CACHE_FILE.name)
+    script = (
+        f"umask 077 && mkdir -p ~/.persfin && cat > ~/.persfin/{target}.tmp "
+        f"&& mv ~/.persfin/{target}.tmp ~/.persfin/{target}"
+    )
+    try:
+        content = _CACHE_FILE.read_bytes()
+        return (
+            subprocess.run(
+                ["ssh", "--", host, script], input=content, check=False
+            ).returncode
+            == 0
+        )
+    except OSError as exc:
+        print(f"Could not copy the session: {exc}")
+        return False
+
+
+@cli_app.command("log")
+def show_log(
+    days: Annotated[
+        int, typer.Option("--days", min=1, help="How many days to show.")
+    ] = 7,
+) -> None:
+    """Show the detailed log of unattended syncs."""
+    from persfin.unattended import log_files
+
+    first = (date.today() - timedelta(days=days - 1)).isoformat()
+    paths = [
+        path
+        for path in log_files(_CACHE_DIR / "logs")
+        if path.stem.removeprefix("sync_") >= first
+    ]
+    if not paths:
+        print("No sync logs for this period.")
+    for path in paths:
+        print(path.read_text(encoding="utf-8"), end="")
+
+
+@cli_app.command("migrate-memos")
+def migrate_memos(
+    from_date: Annotated[
+        str,
+        typer.Option(
+            "--from-date", "-fd", help="First transaction date to check (YYYY-MM-DD)."
+        ),
+    ],
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Change PocketSmith. Default is a dry run."),
+    ] = False,
+) -> None:
+    """Rewrite PocketSmith memos from transaction_id to entry_reference."""
+    start_date = _validate_from_date(from_date)
+    assert start_date is not None
+    with _reported_http_errors(), _write_lock(apply):
+        _migrate_memos(start_date, apply)
+
+
+def _write_lock(apply: bool) -> AbstractContextManager[None]:
+    """Hold the run lock while changing PocketSmith; a dry run needs none."""
+    return exclusive_run(_lock_file()) if apply else nullcontext()
+
+
+@contextmanager
+def _reported_http_errors() -> Iterator[None]:
+    """Explain a refused request to the user instead of showing a traceback."""
+    try:
+        yield
+    except RunInProgressError as exc:
+        print(f"\nStopped: {exc}")
+        raise typer.Exit(code=1) from exc
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        print(f"\nStopped: {exc.request.url.host} answered HTTP {status}.")
+        if status == 429:
+            print("The request limit is reached. Try again in about 6 hours.")
+        print("The command is safe to run again; finished updates are skipped.")
+        raise typer.Exit(code=1) from exc
+
+
+def _saved_transactions(
+    account_uid: str, start_date: date, snapshot: Path
+) -> list[Transaction]:
+    """Return bank transactions, reusing a day-old snapshot to save bank requests."""
+    if snapshot.exists() and time.time() - snapshot.stat().st_mtime < 24 * 3600:
+        response = TransactionsResponse.model_validate_json(
+            snapshot.read_text(encoding="utf-8")
+        )
+        print(f"\nReusing {len(response.transactions)} saved bank transaction(s).")
+        return response.transactions
+    page_sizes: list[int] = []
+    transactions = _fetch_all_transactions(
+        account_uid,
+        start_date.isoformat(),
+        lambda records: page_sizes.append(len(records)),
+    )
+    print(
+        f"\nFetched {len(transactions)} bank transaction(s) "
+        f"in {len(page_sizes)} request(s)."
+    )
+    snapshot.unlink(missing_ok=True)
+    descriptor = os.open(snapshot, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as snapshot_file:
+        snapshot_file.write(
+            TransactionsResponse(transactions=transactions).model_dump_json()
+        )
+    return transactions
+
+
+@dataclass(frozen=True)
+class _UploadedAccount:
+    """One mapped account with its bank and PocketSmith transactions."""
+
+    client: PocketSmithClient
+    destination_id: int
+    snapshot: Path
+    transactions: list[Transaction]
+    existing: list[PocketSmithTransaction]
+
+
+def _uploaded_accounts(start_date: date) -> Iterator[_UploadedAccount]:
+    """Yield every mapped account for a one-time update, without prompting."""
+    try:
+        config = load_cli_config(_CONFIG_FILE)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="config") from exc
+    cache = _load_session_cache()
+    for bank in config.enable_banking.banks:
+        cached = cache.get(_cache_key(bank.aspsp_name, bank.aspsp_country))
+        if cached is None or not cached.is_valid():
+            print(f"No valid session for {bank.aspsp_name}; nothing was changed.")
+            raise typer.Exit(code=1)
+
+    accounts = [
+        account
+        for session in _configured_sessions(config.enable_banking.banks, cache)
+        for account in session.accounts
+    ]
+    with _pocketsmith_http_client() as http_client:
+        client = PocketSmithClient(http_client)
+        for account in accounts:
+            if account.account_id is None or not account.account_id.iban:
+                continue
+            mapping = config.pocketsmith.mappings.get(
+                _normalize_account_number(account.account_id.iban)
+            )
+            if mapping is None or mapping.transaction_account_id is None:
+                continue
+            destination_id = mapping.transaction_account_id
+            snapshot = _CACHE_DIR / f"bank_snapshot_{destination_id}_{start_date}.json"
+            yield _UploadedAccount(
+                client=client,
+                destination_id=destination_id,
+                snapshot=snapshot,
+                transactions=_saved_transactions(account.uid, start_date, snapshot),
+                existing=client.list_transactions(
+                    destination_id, start_date, date.today()
+                ),
+            )
+
+
+def _apply_updates(
+    account: _UploadedAccount,
+    kind: str,
+    updates: Sequence[MemoUpdate | MerchantUpdate],
+    changes: list[dict[str, str]],
+) -> None:
+    """Back up the old values, then change a few transactions at a time."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    backup = _CACHE_DIR / f"{kind}_backup_{account.destination_id}_{stamp}.csv"
+    _write_debug_csv([asdict(update) for update in updates], backup)
+    print(f"  Previous values saved -> {backup}")
+    ids = [update.pocketsmith_id for update in updates]
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [
+            executor.submit(account.client.update_transaction, item_id, change)
+            for item_id, change in zip(ids, changes, strict=True)
+        ]
+        try:
+            for future in futures:
+                future.result()
+        except BaseException:
+            executor.shutdown(cancel_futures=True)
+            raise
+    print(f"  Updated {len(updates)} transaction(s).")
+
+
+def _migrate_memos(start_date: date, apply: bool) -> None:
+    """Plan, and optionally apply, the memo migration for every mapped account."""
+    for account in _uploaded_accounts(start_date):
+        plan = plan_memo_migration(account.existing, account.transactions)
+        print(
+            f"\nPocketSmith account {account.destination_id}: "
+            f"{len(plan.updates)} to update "
+            f"({plan.matched_by_content} matched by date, amount and merchant), "
+            f"{plan.current} already current, {len(plan.review)} to review"
+        )
+        for entry in plan.review:
+            item = entry.transaction
+            print(f"  review: PocketSmith id {item.id}, {item.date}: {entry.reason}")
+            if entry.suggested_memo:
+                print(f"    if it is the same transaction: {entry.suggested_memo}")
+        if plan.review:
+            print("  These are not changed. Edit the memo in PocketSmith if needed.")
+        if apply and plan.updates:
+            _apply_updates(
+                account,
+                "memo",
+                plan.updates,
+                [{"memo": update.new_memo} for update in plan.updates],
+            )
+            account.snapshot.unlink(missing_ok=True)
+    if not apply:
+        print("\nDry run: nothing was changed. Use --apply to update PocketSmith.")
+
+
+@cli_app.command("update-merchants")
+def update_merchants(
+    from_date: Annotated[
+        str,
+        typer.Option(
+            "--from-date", "-fd", help="First transaction date to check (YYYY-MM-DD)."
+        ),
+    ],
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Change PocketSmith. Default is a dry run."),
+    ] = False,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", min=1, help="Only handle this many transactions."),
+    ] = None,
+) -> None:
+    """Improve the merchant of transactions already in PocketSmith."""
+    start_date = _validate_from_date(from_date)
+    assert start_date is not None
+    with _reported_http_errors(), _write_lock(apply):
+        for account in _uploaded_accounts(start_date):
+            plan = plan_merchant_updates(account.existing, account.transactions)
+            print(
+                f"\nPocketSmith account {account.destination_id}: "
+                f"{len(plan.updates)} to update, {plan.current} already current, "
+                f"{plan.renamed} renamed by you (kept), {plan.unmatched} unmatched"
+            )
+            updates = plan.updates[:limit]
+            for update in updates:
+                note = f"  [note: {update.new_note}]" if update.new_note else ""
+                print(f"  {update.old_merchant}\n    -> {update.new_merchant}{note}")
+            if apply and updates:
+                _apply_updates(
+                    account,
+                    "merchant",
+                    updates,
+                    [
+                        {"payee": update.new_merchant}
+                        | ({"note": update.new_note} if update.new_note else {})
+                        for update in updates
+                    ],
+                )
+                if len(updates) == len(plan.updates):
+                    account.snapshot.unlink(missing_ok=True)
+    if not apply:
+        print("\nDry run: nothing was changed. Use --apply to update PocketSmith.")
 
 
 def _print_selected_config(config: CliConfig, section: ConfigSection) -> None:

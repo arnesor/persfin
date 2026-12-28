@@ -13,6 +13,7 @@
 - Keep Enable Banking HTTP/JWT logic in `services/enablebanking.py`; API routers should validate/coordinate requests and use the shared `httpx.HTTPError` handler in `main.py` for upstream failures.
 - Active API sessions are process-local in `core/session_store.py` and selected by the secure `session_id` cookie. They do not persist across server restarts.
 - The CLI starts its own HTTPS callback server on `127.0.0.1:8000`, requires `firefly/certs/localhost+2.pem` and `localhost+2-key.pem`, persists session tokens in `~/.persfin/session_cache_<APP_ID>.json`, and writes CSV exports to `data/`.
+- `persfin-cli sync` (`unattended.py`) is the scheduled run: it must never prompt or open a browser, and alerts must not contain account details. Its systemd units and scripts are in `deploy/`.
 
 ## Configuration And Testing
 

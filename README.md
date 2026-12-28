@@ -152,6 +152,30 @@ Example:
 uv run persfin-cli -fd 2026-09-04 --pocketsmith --debug
 ```
 
+Transactions are matched by Enable Banking's `entry_reference`, which stays the
+same after a new bank login. Older persfin versions stored `transaction_id`,
+which may change. Convert those memos once, while the bank session they were
+created with is still active:
+
+```bash
+uv run persfin-cli migrate-memos -fd 2026-10-01          # dry run
+uv run persfin-cli migrate-memos -fd 2026-10-01 --apply
+```
+
+Memos are changed only when the match is certain. Others are listed for review,
+with a memo to paste in PocketSmith if it is the same transaction.
+Applying first saves the previous memos to `~/.persfin/memo_backup_*.csv`.
+
+The merchant shown in PocketSmith is the counterparty's name followed by any
+message, or the shop for card purchases. Reference and account numbers, card
+number, purchase date and foreign amount go in the note. To improve transactions
+uploaded by older versions (merchants you renamed and notes you wrote are kept):
+
+```bash
+uv run persfin-cli update-merchants -fd 2026-10-01            # dry run
+uv run persfin-cli update-merchants -fd 2026-10-01 --apply
+```
+
 ### Stored CLI configuration
 
 Bank, account, and PocketSmith selections are stored in
@@ -176,6 +200,77 @@ retains bank and account selections but forces each configured bank to be
 authenticated on the next run. Clearing `all` removes both selections and
 sessions. Configuration and cache files use owner-only permissions on POSIX
 systems.
+
+### Daily sync on a Raspberry Pi
+
+`persfin-cli sync` uploads to PocketSmith without prompts, a browser, or CSV
+files. It covers the last 14 days, and further back after missed days. The timer
+runs it at 07:00 and again at 13:00, which does nothing if the first run worked.
+
+Push alerts are sent when:
+
+- the bank login ends in 14, 3 and 1 days, or has ended,
+- a sync fails and a retry did not help,
+- booked transactions could not be uploaded (only the count is sent),
+- the upload was stopped because it would probably create duplicates.
+
+You need a 64-bit Raspberry Pi OS (`dpkg --print-architecture` prints `arm64`),
+SSH access with a key, the [ntfy](https://ntfy.sh) app, and optionally a
+[Healthchecks.io](https://healthchecks.io) check with a period of 1 day and a
+grace time of 8 hours.
+
+1. On the Pi, install persfin. This creates a `persfin` user that accepts the
+   same SSH keys as yours:
+
+   ```bash
+   sudo apt install -y git
+   git clone https://github.com/arnesor/persfin.git
+   sudo persfin/deploy/install.sh
+   ```
+
+2. On the PC, copy the settings, key and selections, then the bank session. Set
+   `SYNC_HOST=persfin@<pi address>` in the PC's `.env` first:
+
+   ```bash
+   scp .env <app id>.pem persfin@<pi address>:persfin/
+   scp ~/.persfin/config_<app id>.json persfin@<pi address>:.persfin/
+   uv run persfin-cli login --push-only
+   ```
+
+3. On the Pi, as `persfin` (`ssh persfin@<pi address>`), protect the files, set
+   `NTFY_URL`, `HEALTHCHECK_URL` and `POCKETSMITH_CUTOVER_DATE` in
+   `~/persfin/.env`, and do a dry run:
+
+   ```bash
+   chmod 600 ~/persfin/.env ~/persfin/*.pem ~/.persfin/*.json
+   cd ~/persfin && .venv/bin/persfin-cli sync --dry-run
+   ```
+
+4. When the counts look right, start the timer from your own user on the Pi:
+
+   ```bash
+   sudo systemctl enable --now persfin-sync.timer
+   ```
+
+Everyday commands:
+
+```bash
+uv run persfin-cli login                 # on the PC: renew the bank login
+uv run persfin-cli login --push-only     # on the PC: copy the session again
+.venv/bin/persfin-cli log --days 7       # on the Pi: read the detailed log
+.venv/bin/persfin-cli sync --force       # on the Pi: sync again today
+deploy/update.sh                         # on the Pi: review and install updates
+```
+
+Only one run at a time can write to PocketSmith on each machine. This cannot stop
+the PC and the Pi from overlapping, so do not use `--pocketsmith` on the PC around
+07:00 and 13:00 once the timer is running.
+
+A `sync --from-date` that starts later than the automatic period does not count as
+the daily sync, so the next run still covers the days in between.
+
+Logs contain transaction details, are readable only by the `persfin` user, and
+are deleted after 90 days.
 
 ### Debug transaction exports
 
