@@ -10,7 +10,8 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict
 
-from persfin.schemas.schemas import AccountIdentification, Transaction
+from persfin.schemas.schemas import Transaction
+from persfin.services.merchant import account_number, merchant_details, searchable
 
 _MEMO_PREFIX = "persfin:"
 
@@ -41,6 +42,7 @@ class PocketSmithTransaction(BaseModel):
     amount: float | None = None
     payee: str | None = None
     original_payee: str | None = None
+    note: str | None = None
 
 
 class PossibleDuplicatesError(ValueError):
@@ -150,11 +152,9 @@ class PocketSmithClient:
         response.raise_for_status()
         return PocketSmithTransaction.model_validate(response.json())
 
-    def update_memo(self, transaction_id: int, memo: str) -> None:
-        """Replace only the memo of an existing PocketSmith transaction."""
-        response = self._client.put(
-            f"/transactions/{transaction_id}", json={"memo": memo}
-        )
+    def update_transaction(self, transaction_id: int, changes: dict[str, str]) -> None:
+        """Change only the given fields of an existing PocketSmith transaction."""
+        response = self._client.put(f"/transactions/{transaction_id}", json=changes)
         response.raise_for_status()
 
 
@@ -277,6 +277,62 @@ def plan_memo_migration(
     )
 
 
+@dataclass(frozen=True)
+class MerchantUpdate:
+    """A PocketSmith merchant text, and possibly note, to improve."""
+
+    pocketsmith_id: int
+    old_merchant: str
+    new_merchant: str
+    new_note: str | None
+
+
+@dataclass(frozen=True)
+class MerchantUpdatePlan:
+    """Merchant changes needed for one PocketSmith account."""
+
+    updates: tuple[MerchantUpdate, ...]
+    current: int
+    renamed: int
+    unmatched: int
+
+
+def plan_merchant_updates(
+    existing: list[PocketSmithTransaction], transactions: list[Transaction]
+) -> MerchantUpdatePlan:
+    """Plan better merchant texts for uploaded transactions, changing nothing.
+
+    Merchants renamed by the user are kept, and only empty notes are filled.
+    """
+    details = {
+        transaction_identity(transaction, ""): merchant_details(transaction)
+        for transaction in transactions
+        if transaction.status == "BOOK" and _clean_id(transaction.entry_reference)
+    }
+    updates: list[MerchantUpdate] = []
+    current = renamed = unmatched = 0
+    for item in existing:
+        if item.memo is None or not item.memo.startswith(_MEMO_PREFIX):
+            continue
+        wanted = details.get(item.memo)
+        if wanted is None:
+            unmatched += 1
+        elif item.payee == wanted.merchant:
+            current += 1
+        elif item.payee != item.original_payee:
+            renamed += 1
+        else:
+            updates.append(
+                MerchantUpdate(
+                    pocketsmith_id=item.id,
+                    old_merchant=item.payee or "",
+                    new_merchant=wanted.merchant,
+                    new_note=None if (item.note or "").strip() else wanted.note,
+                )
+            )
+    return MerchantUpdatePlan(tuple(updates), current, renamed, unmatched)
+
+
 def _match_by_content(
     items: list[PocketSmithTransaction], transactions: list[Transaction]
 ) -> tuple[
@@ -344,9 +400,12 @@ def _match_by_content(
 
 
 def _same_payee(group: list[PocketSmithTransaction], transaction: Transaction) -> bool:
-    expected = _searchable(transaction_description(transaction))
+    expected = {
+        searchable(_legacy_description(transaction)),
+        searchable(merchant_details(transaction).merchant),
+    }
     return any(
-        _searchable(payee) == expected
+        searchable(payee) in expected
         for item in group
         for payee in (item.payee, item.original_payee)
         if payee
@@ -436,14 +495,15 @@ def sync_transactions(
             skipped.append(SkippedTransaction(transaction, "missing a stable ID"))
             continue
 
+        details = merchant_details(transaction)
         payload: dict[str, Any] = {
-            "payee": transaction_description(transaction),
+            "payee": details.merchant,
             "amount": float(signed_amount),
             "date": transaction_date.isoformat(),
             "memo": identity,
         }
-        if transaction.additional_information:
-            payload["note"] = transaction.additional_information
+        if details.note:
+            payload["note"] = details.note
 
         identities.add(identity)
         to_create.append((transaction_date, signed_amount, payload))
@@ -508,8 +568,8 @@ def _signed_amount(transaction: Transaction) -> Decimal:
     raise ValueError("Unknown credit/debit indicator")
 
 
-def transaction_description(transaction: Transaction) -> str:
-    """Combine remittance and directional counterparty details for PocketSmith."""
+def _legacy_description(transaction: Transaction) -> str:
+    """Return the payee text written by earlier persfin versions."""
     parts = [
         value.strip()
         for value in transaction.remittance_information or []
@@ -517,21 +577,21 @@ def transaction_description(transaction: Transaction) -> str:
     ]
     if transaction.credit_debit_indicator == "DBIT":
         name = transaction.creditor_name
-        account = _account_number(transaction.creditor_account)
+        account = account_number(transaction.creditor_account)
     elif transaction.credit_debit_indicator == "CRDT":
         name = transaction.debtor_name
-        account = _account_number(transaction.debtor_account)
+        account = account_number(transaction.debtor_account)
     else:
         name = transaction.creditor_name or transaction.debtor_name
-        account = _account_number(
+        account = account_number(
             transaction.creditor_account or transaction.debtor_account
         )
     if name is None and account is None:
         name = transaction.creditor_name or transaction.debtor_name
 
-    existing = _searchable(" ".join(parts))
-    name_missing = bool(name and _searchable(name) not in existing)
-    account_missing = bool(account and _searchable(account) not in existing)
+    existing = searchable(" ".join(parts))
+    name_missing = bool(name and searchable(name) not in existing)
+    account_missing = bool(account and searchable(account) not in existing)
     if name_missing and account_missing:
         assert name is not None and account is not None
         parts.append(f"{name} ({account})")
@@ -561,22 +621,6 @@ def _identity_payee(transaction: Transaction) -> str:
         or transaction.additional_information
         or "Unknown payee"
     )
-
-
-def _account_number(account: AccountIdentification | None) -> str | None:
-    if account is None:
-        return None
-    if account.iban:
-        return account.iban
-    if isinstance(account.other, dict):
-        identification = account.other.get("identification")
-        return identification if isinstance(identification, str) else None
-    identification = getattr(account.other, "identification", None)
-    return identification if isinstance(identification, str) else None
-
-
-def _searchable(value: str) -> str:
-    return "".join(character for character in value.casefold() if character.isalnum())
 
 
 def _origin(url: httpx.URL) -> tuple[str, str, int | None]:

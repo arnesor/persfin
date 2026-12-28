@@ -164,6 +164,16 @@ uv run persfin-cli migrate-memos -fd 2026-10-01 --apply
 
 Applying first saves the previous memos to `~/.persfin/memo_backup_*.csv`.
 
+The merchant shown in PocketSmith is the counterparty's name followed by any
+message, or the shop for card purchases. Reference and account numbers, card
+number, purchase date and foreign amount go in the note. To improve transactions
+uploaded by older versions (merchants you renamed and notes you wrote are kept):
+
+```bash
+uv run persfin-cli update-merchants -fd 2026-10-01            # dry run
+uv run persfin-cli update-merchants -fd 2026-10-01 --apply
+```
+
 ### Stored CLI configuration
 
 Bank, account, and PocketSmith selections are stored in

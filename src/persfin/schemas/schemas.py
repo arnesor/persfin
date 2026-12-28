@@ -170,6 +170,14 @@ class BalancesResponse(BaseModel):
 # ── Transactions ──────────────────────────────────────────────────────────────
 
 
+class PartyIdentification(BaseModel):
+    """A person or organisation on one side of a transaction."""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = None
+
+
 class Transaction(BaseModel):
     """A single bank transaction."""
 
@@ -180,11 +188,14 @@ class Transaction(BaseModel):
     booking_date: str | None = None
     value_date: str | None = None
     transaction_amount: Amount
+    creditor: PartyIdentification | None = None
     creditor_name: str | None = None
     creditor_account: AccountIdentification | None = None
+    debtor: PartyIdentification | None = None
     debtor_name: str | None = None
     debtor_account: AccountIdentification | None = None
     remittance_information: list[str] | None = None
+    reference_number: str | None = None
     additional_information: str | None = None
     merchant_category_code: str | None = None
     balance_after_transaction: Amount | None = None

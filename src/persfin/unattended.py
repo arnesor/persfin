@@ -20,13 +20,13 @@ from pydantic import BaseModel, Field
 
 from persfin.core.cli_config import CliConfig, SelectedAccount
 from persfin.schemas.schemas import AccountRef, BankSession, Transaction
+from persfin.services.merchant import merchant_details
 from persfin.services.pocketsmith import (
     PocketSmithClient,
     PocketSmithSyncResult,
     PossibleDuplicatesError,
     SkippedTransaction,
     sync_transactions,
-    transaction_description,
     transaction_identity,
 )
 
@@ -388,7 +388,7 @@ def _log_result(
                     "amount": transaction.transaction_amount.amount,
                     "currency": transaction.transaction_amount.currency,
                     "direction": transaction.credit_debit_indicator,
-                    "description": transaction_description(transaction),
+                    "description": merchant_details(transaction).merchant,
                 },
                 ensure_ascii=False,
             ),

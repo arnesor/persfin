@@ -15,3 +15,11 @@ _Avoid_: Authentication, token
 **Sync**:
 One unattended run that copies booked transactions to PocketSmith.
 _Avoid_: Import, export, upload job
+
+**Counterparty**:
+The other side of a transaction: the receiver when you pay, the sender when you are paid.
+_Avoid_: Creditor, debtor (either can be the account holder)
+
+**Merchant**:
+The text PocketSmith shows for who a transaction was with.
+_Avoid_: Payee, description

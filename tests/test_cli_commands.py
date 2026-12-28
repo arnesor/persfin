@@ -1,3 +1,4 @@
+import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -256,3 +257,69 @@ def test_login_push_only_copies_session_over_ssh(
     assert calls[0][1] == cache_path.read_bytes()
     assert result.exit_code == (0 if returncode == 0 else 1)
     assert ("Copying failed" in result.output) == (returncode != 0)
+
+
+@pytest.mark.parametrize(("options", "expected"), [([], 0), (["--apply"], 2)])
+def test_update_merchants_changes_only_merchant_and_note(
+    monkeypatch, tmp_path: Path, options: list[str], expected: int
+) -> None:
+    config_path, _ = _configure_paths(monkeypatch, tmp_path)
+    save_cli_config(_config(), config_path)
+    account = AccountRef(
+        uid="uid", account_id=AccountIdentification(iban="NO11111111111")
+    )
+    session = BankSession(
+        aspsp_name="TestBank",
+        aspsp_country="NO",
+        session_id="secret-session-id",
+        accounts=[account],
+        valid_until=datetime.now(UTC) + timedelta(days=1),
+    )
+    _save_session_cache({_cache_key("TestBank", "NO"): session})
+    transactions = [
+        Transaction(
+            entry_reference=f"r{number}",
+            transaction_amount=Amount(amount="1.00", currency="NOK"),
+            status="BOOK",
+            remittance_information=["22.12 SHOP TOWN"],
+        )
+        for number in range(3)
+    ]
+    monkeypatch.setattr(
+        "persfin.cli._fetch_all_transactions", lambda *args: transactions
+    )
+    writes: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            old = "22.12 SHOP TOWN"
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": number,
+                        "memo": f"persfin:r{number}",
+                        "payee": old,
+                        "original_payee": old,
+                    }
+                    for number in range(3)
+                ],
+            )
+        writes.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": 1})
+
+    monkeypatch.setattr(
+        "persfin.cli._pocketsmith_http_client",
+        lambda: httpx.Client(
+            base_url="https://pocketsmith.test", transport=httpx.MockTransport(handler)
+        ),
+    )
+
+    result = runner.invoke(
+        cli_app, ["update-merchants", "-fd", "2026-10-01", "--limit", "2", *options]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert writes == [{"payee": "SHOP TOWN", "note": "22.12"}] * expected
+    # A partial update keeps the bank data for the rest.
+    assert len(list(tmp_path.glob("bank_snapshot_42_*.json"))) == 1

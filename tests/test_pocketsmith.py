@@ -13,8 +13,8 @@ from persfin.services.pocketsmith import (
     PocketSmithTransaction,
     PossibleDuplicatesError,
     plan_memo_migration,
+    plan_merchant_updates,
     sync_transactions,
-    transaction_description,
     transaction_identity,
 )
 
@@ -290,59 +290,6 @@ class TestSyncTransactions:
         assert payloads[0]["payee"] == "Employer"
         assert payloads[0]["amount"] == 100.0
 
-    def test_builds_description_from_remittance_and_debit_counterparty(self) -> None:
-        transaction = _transaction(
-            remittance_information=["Aftenposten Digital"],
-            creditor_name="PAYEX NORGE AS",
-            creditor_account={"other": {"identification": "81016080608"}},
-        )
-
-        assert transaction_description(transaction) == (
-            "Aftenposten Digital | PAYEX NORGE AS (81016080608)"
-        )
-
-    def test_adds_account_without_repeating_counterparty_name(self) -> None:
-        transaction = _transaction(
-            remittance_information=["Til: Synne Sørli"],
-            creditor_name="Synne Sørli",
-            creditor_account={"other": {"identification": "18133423970"}},
-        )
-
-        assert transaction_description(transaction) == (
-            "Til: Synne Sørli | 18133423970"
-        )
-
-    def test_salary_transfer_keeps_message_and_account(self) -> None:
-        transaction = _transaction(
-            remittance_information=["Lønn"],
-            creditor_name=None,
-            creditor_account={"other": {"identification": "95231670387"}},
-        )
-
-        assert transaction_description(transaction) == "Lønn | 95231670387"
-
-    def test_credit_uses_debtor_account_and_does_not_repeat_name(self) -> None:
-        transaction = _transaction(
-            credit_debit_indicator="CRDT",
-            remittance_information=["Fra: STATISTISK SENTRALBYR$"],
-            debtor_name="STATISTISK SENTRALBYR$",
-            debtor_account={"other": {"identification": "63450531032"}},
-        )
-
-        assert transaction_description(transaction) == (
-            "Fra: STATISTISK SENTRALBYR$ | 63450531032"
-        )
-
-    def test_does_not_repeat_formatted_account_in_remittance(self) -> None:
-        transaction = _transaction(
-            remittance_information=["Til: 9523.16.70387 Betalt: 14.09.26"],
-            creditor_account={"other": {"identification": "95231670387"}},
-        )
-
-        assert transaction_description(transaction) == (
-            "Til: 9523.16.70387 Betalt: 14.09.26"
-        )
-
     def test_partial_failure_can_be_retried_without_recreating_success(self) -> None:
         remote_transactions: list[dict[str, Any]] = []
         fail_second = True
@@ -601,7 +548,7 @@ class TestMemoMigration:
         assert [item.id for item in plan.conflicts] == [3]
         assert [item.id for item in plan.unmatched] == [5]
 
-    def test_update_memo_changes_only_the_memo(self) -> None:
+    def test_update_changes_only_the_given_fields(self) -> None:
         requests: list[httpx.Request] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -609,7 +556,7 @@ class TestMemoMigration:
             return httpx.Response(200, json={"id": 7})
 
         with _client(httpx.MockTransport(handler)) as http_client:
-            PocketSmithClient(http_client).update_memo(7, "persfin:r1")
+            PocketSmithClient(http_client).update_transaction(7, {"memo": "persfin:r1"})
 
         assert requests[0].method == "PUT"
         assert requests[0].url.path == "/v2/transactions/7"
@@ -666,3 +613,44 @@ class TestMemoMigration:
         assert plan.matched_by_content == 5
         assert [i.id for i in plan.payee_differs] == [3, 4, 5]
         assert [i.id for i in plan.unmatched] == [6]
+
+
+class TestMerchantUpdates:
+    def test_plans_only_unedited_merchants_and_empty_notes(self) -> None:
+        transactions = [
+            _transaction(
+                entry_reference=ref,
+                remittance_information=["22.12 SHOP TOWN"],
+            )
+            for ref in ("a", "b", "c", "d")
+        ]
+
+        def item(
+            item_id: int, ref: str, payee: str, note: str | None = None
+        ) -> PocketSmithTransaction:
+            return PocketSmithTransaction(
+                id=item_id,
+                memo=f"persfin:{ref}",
+                payee=payee,
+                original_payee="22.12 SHOP TOWN",
+                note=note,
+            )
+
+        existing = [
+            item(1, "a", "22.12 SHOP TOWN"),
+            item(2, "b", "22.12 SHOP TOWN", note="Mine"),
+            item(3, "c", "My shop"),
+            item(4, "d", "SHOP TOWN"),
+            item(5, "gone", "22.12 SHOP TOWN"),
+            PocketSmithTransaction(id=6, payee="Manual"),
+        ]
+
+        plan = plan_merchant_updates(existing, transactions)
+
+        assert [
+            (u.pocketsmith_id, u.new_merchant, u.new_note) for u in plan.updates
+        ] == [
+            (1, "SHOP TOWN", "22.12"),
+            (2, "SHOP TOWN", None),
+        ]
+        assert (plan.renamed, plan.current, plan.unmatched) == (1, 1, 1)

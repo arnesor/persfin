@@ -30,7 +30,9 @@ import tempfile
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
@@ -66,15 +68,18 @@ from persfin.services.enablebanking import (
     get_transactions,
     start_auth,
 )
+from persfin.services.merchant import merchant_details
 from persfin.services.pocketsmith import (
+    MemoUpdate,
+    MerchantUpdate,
     PocketSmithClient,
     PocketSmithSyncResult,
     PocketSmithTransaction,
     PocketSmithTransactionAccount,
     PossibleDuplicatesError,
     plan_memo_migration,
+    plan_merchant_updates,
     sync_transactions,
-    transaction_description,
 )
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -709,7 +714,7 @@ def _export_transactions_to_csv(
                     "currency": transaction.transaction_amount.currency,
                     "credit_debit_indicator": transaction.credit_debit_indicator,
                     "status": transaction.status,
-                    "remittance_information": (transaction_description(transaction)),
+                    "remittance_information": (merchant_details(transaction).merchant),
                 }
                 for transaction in transactions
             ]
@@ -840,7 +845,7 @@ def _print_pocketsmith_result(result: PocketSmithSyncResult) -> None:
             f"{transaction.transaction_amount.amount} "
             f"{transaction.transaction_amount.currency} "
             f"{transaction.credit_debit_indicator or '???'} "
-            f"{transaction_description(transaction)} "
+            f"{merchant_details(transaction).merchant} "
             f"(entry_reference: {transaction.entry_reference or 'n/a'})"
         )
     first_created_date = (
@@ -1266,8 +1271,15 @@ def migrate_memos(
     """Rewrite PocketSmith memos from transaction_id to entry_reference."""
     start_date = _validate_from_date(from_date)
     assert start_date is not None
-    try:
+    with _reported_http_errors():
         _migrate_memos(start_date, apply)
+
+
+@contextmanager
+def _reported_http_errors() -> Iterator[None]:
+    """Explain a refused request to the user instead of showing a traceback."""
+    try:
+        yield
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         print(f"\nStopped: {exc.request.url.host} answered HTTP {status}.")
@@ -1277,7 +1289,7 @@ def migrate_memos(
         raise typer.Exit(code=1) from exc
 
 
-def _migration_transactions(
+def _saved_transactions(
     account_uid: str, start_date: date, snapshot: Path
 ) -> list[Transaction]:
     """Return bank transactions, reusing a day-old snapshot to save bank requests."""
@@ -1306,8 +1318,19 @@ def _migration_transactions(
     return transactions
 
 
-def _migrate_memos(start_date: date, apply: bool) -> None:
-    """Plan, and optionally apply, the memo migration for every mapped account."""
+@dataclass(frozen=True)
+class _UploadedAccount:
+    """One mapped account with its bank and PocketSmith transactions."""
+
+    client: PocketSmithClient
+    destination_id: int
+    snapshot: Path
+    transactions: list[Transaction]
+    existing: list[PocketSmithTransaction]
+
+
+def _uploaded_accounts(start_date: date) -> Iterator[_UploadedAccount]:
+    """Yield every mapped account for a one-time update, without prompting."""
     try:
         config = load_cli_config(_CONFIG_FILE)
     except ValueError as exc:
@@ -1335,37 +1358,120 @@ def _migrate_memos(start_date: date, apply: bool) -> None:
             if mapping is None or mapping.transaction_account_id is None:
                 continue
             destination_id = mapping.transaction_account_id
-            snapshot = _CACHE_DIR / f"memo_migration_{destination_id}_{start_date}.json"
-            transactions = _migration_transactions(account.uid, start_date, snapshot)
-            existing = client.list_transactions(
-                destination_id, start_date, date.today()
+            snapshot = _CACHE_DIR / f"bank_snapshot_{destination_id}_{start_date}.json"
+            yield _UploadedAccount(
+                client=client,
+                destination_id=destination_id,
+                snapshot=snapshot,
+                transactions=_saved_transactions(account.uid, start_date, snapshot),
+                existing=client.list_transactions(
+                    destination_id, start_date, date.today()
+                ),
             )
-            plan = plan_memo_migration(existing, transactions)
+
+
+def _apply_updates(
+    account: _UploadedAccount,
+    kind: str,
+    updates: Sequence[MemoUpdate | MerchantUpdate],
+    changes: list[dict[str, str]],
+) -> None:
+    """Back up the old values, then change a few transactions at a time."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    backup = _CACHE_DIR / f"{kind}_backup_{account.destination_id}_{stamp}.csv"
+    _write_debug_csv([asdict(update) for update in updates], backup)
+    print(f"  Previous values saved -> {backup}")
+    ids = [update.pocketsmith_id for update in updates]
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [
+            executor.submit(account.client.update_transaction, item_id, change)
+            for item_id, change in zip(ids, changes, strict=True)
+        ]
+        try:
+            for future in futures:
+                future.result()
+        except BaseException:
+            executor.shutdown(cancel_futures=True)
+            raise
+    print(f"  Updated {len(updates)} transaction(s).")
+
+
+def _migrate_memos(start_date: date, apply: bool) -> None:
+    """Plan, and optionally apply, the memo migration for every mapped account."""
+    for account in _uploaded_accounts(start_date):
+        plan = plan_memo_migration(account.existing, account.transactions)
+        print(
+            f"\nPocketSmith account {account.destination_id}: "
+            f"{len(plan.updates)} to update "
+            f"({plan.matched_by_content} matched by date and amount, "
+            f"{len(plan.payee_differs)} of those with a different payee), "
+            f"{plan.current} already current, "
+            f"{len(plan.conflicts)} conflict(s), {len(plan.unmatched)} unmatched"
+        )
+        for label, items in (
+            ("different payee", plan.payee_differs),
+            ("conflict", plan.conflicts),
+            ("unmatched", plan.unmatched),
+        ):
+            for item in items:
+                print(f"  {label}: PocketSmith id {item.id}, {item.date}")
+        if apply and plan.updates:
+            _apply_updates(
+                account,
+                "memo",
+                plan.updates,
+                [{"memo": update.new_memo} for update in plan.updates],
+            )
+            account.snapshot.unlink(missing_ok=True)
+    if not apply:
+        print("\nDry run: nothing was changed. Use --apply to update PocketSmith.")
+
+
+@cli_app.command("update-merchants")
+def update_merchants(
+    from_date: Annotated[
+        str,
+        typer.Option(
+            "--from-date", "-fd", help="First transaction date to check (YYYY-MM-DD)."
+        ),
+    ],
+    apply: Annotated[
+        bool,
+        typer.Option("--apply", help="Change PocketSmith. Default is a dry run."),
+    ] = False,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", min=1, help="Only handle this many transactions."),
+    ] = None,
+) -> None:
+    """Improve the merchant of transactions already in PocketSmith."""
+    start_date = _validate_from_date(from_date)
+    assert start_date is not None
+    with _reported_http_errors():
+        for account in _uploaded_accounts(start_date):
+            plan = plan_merchant_updates(account.existing, account.transactions)
             print(
-                f"\nPocketSmith account {destination_id}: "
-                f"{len(plan.updates)} to update "
-                f"({plan.matched_by_content} matched by date and amount, "
-                f"{len(plan.payee_differs)} of those with a different payee), "
-                f"{plan.current} already current, "
-                f"{len(plan.conflicts)} conflict(s), {len(plan.unmatched)} unmatched"
+                f"\nPocketSmith account {account.destination_id}: "
+                f"{len(plan.updates)} to update, {plan.current} already current, "
+                f"{plan.renamed} renamed by you (kept), {plan.unmatched} unmatched"
             )
-            for label, items in (
-                ("different payee", plan.payee_differs),
-                ("conflict", plan.conflicts),
-                ("unmatched", plan.unmatched),
-            ):
-                for item in items:
-                    print(f"  {label}: PocketSmith id {item.id}, {item.date}")
-            if not apply or not plan.updates:
-                continue
-            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            backup = _CACHE_DIR / f"memo_backup_{destination_id}_{stamp}.csv"
-            _write_debug_csv([asdict(update) for update in plan.updates], backup)
-            print(f"  Previous memos saved -> {backup}")
-            for update in plan.updates:
-                client.update_memo(update.pocketsmith_id, update.new_memo)
-            snapshot.unlink(missing_ok=True)
-            print(f"  Updated {len(plan.updates)} memo(s).")
+            updates = plan.updates[:limit]
+            for update in updates:
+                note = f"  [note: {update.new_note}]" if update.new_note else ""
+                print(f"  {update.old_merchant}\n    -> {update.new_merchant}{note}")
+            if apply and updates:
+                _apply_updates(
+                    account,
+                    "merchant",
+                    updates,
+                    [
+                        {"payee": update.new_merchant}
+                        | ({"note": update.new_note} if update.new_note else {})
+                        for update in updates
+                    ],
+                )
+                if len(updates) == len(plan.updates):
+                    account.snapshot.unlink(missing_ok=True)
     if not apply:
         print("\nDry run: nothing was changed. Use --apply to update PocketSmith.")
 
