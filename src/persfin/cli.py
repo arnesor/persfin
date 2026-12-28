@@ -32,7 +32,7 @@ import time
 import webbrowser
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
@@ -53,6 +53,7 @@ from persfin.core.cli_config import (
     normalize_account_number,
     save_cli_config,
 )
+from persfin.core.run_lock import RunInProgressError, exclusive_run
 from persfin.core.session_store import get_store
 from persfin.main import app
 from persfin.schemas.schemas import (
@@ -937,6 +938,11 @@ config_app = typer.Typer(help="List or clear persistent CLI configuration.")
 cli_app.add_typer(config_app, name="config")
 
 
+def _lock_file() -> Path:
+    """Return the lock shared by everything that writes to PocketSmith."""
+    return _CONFIG_FILE.with_suffix(".lock")
+
+
 def _pocketsmith_http_client() -> httpx.Client:
     """Return an authenticated PocketSmith HTTP client owned by the caller."""
     from persfin.core.config import get_settings
@@ -1095,13 +1101,14 @@ def run_cli(
             mappings=mappings,
             cutover_date=cutover_date,
         )
-        _export_transactions_to_csv(
-            sessions,
-            from_date=parsed_date,
-            output_dir=_DATA_DIR,
-            pocketsmith=sync_config,
-            debug=debug,
-        )
+        with exclusive_run(_lock_file()):
+            _export_transactions_to_csv(
+                sessions,
+                from_date=parsed_date,
+                output_dir=_DATA_DIR,
+                pocketsmith=sync_config,
+                debug=debug,
+            )
 
 
 @cli_app.callback(invoke_without_command=True)
@@ -1128,7 +1135,7 @@ def cli(
     if ctx.invoked_subcommand is None:
         try:
             run_cli(from_date=from_date, pocketsmith=pocketsmith, debug=debug)
-        except PossibleDuplicatesError as exc:
+        except (PossibleDuplicatesError, RunInProgressError) as exc:
             print(f"\nStopped: {exc}")
             raise typer.Exit(code=1) from exc
 
@@ -1165,6 +1172,7 @@ def sync(
             sessions=_load_session_cache(),
             state_file=_CACHE_DIR / f"sync_state_{settings.app_id}.json",
             log_dir=_CACHE_DIR / "logs",
+            lock_file=_lock_file(),
             cutover_date=settings.pocketsmith_cutover_date,
             open_pocketsmith=_pocketsmith_http_client,
             fetch=_fetch_all_transactions,
@@ -1271,8 +1279,13 @@ def migrate_memos(
     """Rewrite PocketSmith memos from transaction_id to entry_reference."""
     start_date = _validate_from_date(from_date)
     assert start_date is not None
-    with _reported_http_errors():
+    with _reported_http_errors(), _write_lock(apply):
         _migrate_memos(start_date, apply)
+
+
+def _write_lock(apply: bool) -> AbstractContextManager[None]:
+    """Hold the run lock while changing PocketSmith; a dry run needs none."""
+    return exclusive_run(_lock_file()) if apply else nullcontext()
 
 
 @contextmanager
@@ -1280,6 +1293,9 @@ def _reported_http_errors() -> Iterator[None]:
     """Explain a refused request to the user instead of showing a traceback."""
     try:
         yield
+    except RunInProgressError as exc:
+        print(f"\nStopped: {exc}")
+        raise typer.Exit(code=1) from exc
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         print(f"\nStopped: {exc.request.url.host} answered HTTP {status}.")
@@ -1403,18 +1419,16 @@ def _migrate_memos(start_date: date, apply: bool) -> None:
         print(
             f"\nPocketSmith account {account.destination_id}: "
             f"{len(plan.updates)} to update "
-            f"({plan.matched_by_content} matched by date and amount, "
-            f"{len(plan.payee_differs)} of those with a different payee), "
-            f"{plan.current} already current, "
-            f"{len(plan.conflicts)} conflict(s), {len(plan.unmatched)} unmatched"
+            f"({plan.matched_by_content} matched by date, amount and merchant), "
+            f"{plan.current} already current, {len(plan.review)} to review"
         )
-        for label, items in (
-            ("different payee", plan.payee_differs),
-            ("conflict", plan.conflicts),
-            ("unmatched", plan.unmatched),
-        ):
-            for item in items:
-                print(f"  {label}: PocketSmith id {item.id}, {item.date}")
+        for entry in plan.review:
+            item = entry.transaction
+            print(f"  review: PocketSmith id {item.id}, {item.date}: {entry.reason}")
+            if entry.suggested_memo:
+                print(f"    if it is the same transaction: {entry.suggested_memo}")
+        if plan.review:
+            print("  These are not changed. Edit the memo in PocketSmith if needed.")
         if apply and plan.updates:
             _apply_updates(
                 account,
@@ -1447,7 +1461,7 @@ def update_merchants(
     """Improve the merchant of transactions already in PocketSmith."""
     start_date = _validate_from_date(from_date)
     assert start_date is not None
-    with _reported_http_errors():
+    with _reported_http_errors(), _write_lock(apply):
         for account in _uploaded_accounts(start_date):
             plan = plan_merchant_updates(account.existing, account.transactions)
             print(

@@ -233,7 +233,7 @@ class TestSyncTransactions:
             raise AssertionError("No transactions should be created")
 
         transactions = [
-            _transaction(transaction_id="duplicate"),
+            _transaction(entry_reference="duplicate"),
             _transaction(transaction_id="pending", status="PDNG"),
             _transaction(transaction_id="unknown", status=None),
             _transaction(
@@ -521,6 +521,29 @@ class TestSyncTransactions:
 
         assert len(posts) == (0 if stops else 2)
 
+    def test_shared_old_id_does_not_hide_a_new_transaction(self) -> None:
+        posts: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/42"):
+                return httpx.Response(200, json={"id": 42, "currency_code": "NOK"})
+            if request.method == "GET":
+                return httpx.Response(200, json=[{"id": 1, "memo": "persfin:same"}])
+            posts.append(json.loads(request.content))
+            return httpx.Response(201, json={"id": 2})
+
+        with _client(httpx.MockTransport(handler)) as http_client:
+            sync_transactions(
+                PocketSmithClient(http_client),
+                42,
+                "uid",
+                [_transaction(transaction_id="same", entry_reference="new")],
+                date(2026, 9, 1),
+                date(2026, 9, 19),
+            )
+
+        assert [post["memo"] for post in posts] == ["persfin:new"]
+
 
 class TestMemoMigration:
     def test_plans_updates_and_reports_everything_else(self) -> None:
@@ -545,8 +568,10 @@ class TestMemoMigration:
             (1, "persfin:t1", "persfin:r1")
         ]
         assert plan.current == 2
-        assert [item.id for item in plan.conflicts] == [3]
-        assert [item.id for item in plan.unmatched] == [5]
+        assert [(entry.transaction.id, entry.reason) for entry in plan.review] == [
+            (3, "new memo is already used"),
+            (5, "no matching transaction"),
+        ]
 
     def test_update_changes_only_the_given_fields(self) -> None:
         requests: list[httpx.Request] = []
@@ -595,7 +620,7 @@ class TestMemoMigration:
         existing = [
             item(1, "persfin:old-cake", "-10.00", "Cake"),
             item(2, "persfin:old-tea", "-10.00", "Tea"),
-            item(3, "persfin:old-split", "-20.05", "Food"),
+            item(3, "persfin:old-split", "-20.05", "Shop"),
             item(4, "persfin:old-split", "-10.05", "Soap"),
             item(5, "persfin:old-renamed", "-5.00", "My name"),
             item(6, "persfin:old-bus", "-7.00", "Bus"),
@@ -608,11 +633,69 @@ class TestMemoMigration:
             2: "persfin:tea",
             3: "persfin:split",
             4: "persfin:split",
-            5: "persfin:renamed",
         }
-        assert plan.matched_by_content == 5
-        assert [i.id for i in plan.payee_differs] == [3, 4, 5]
-        assert [i.id for i in plan.unmatched] == [6]
+        assert plan.matched_by_content == 4
+        assert [
+            (entry.transaction.id, entry.reason, entry.suggested_memo)
+            for entry in plan.review
+        ] == [
+            (5, "different merchant", "persfin:renamed"),
+            (6, "number of identical transactions differs", None),
+        ]
+
+    def test_does_not_link_a_different_merchant(self) -> None:
+        existing = [
+            PocketSmithTransaction(
+                id=1,
+                memo="persfin:old",
+                date="2026-09-18",
+                amount=-12.5,
+                payee="Bakery",
+                original_payee="Bakery",
+            )
+        ]
+
+        plan = plan_memo_migration(existing, [_transaction()])
+
+        assert plan.updates == ()
+        assert plan.review[0].reason == "different merchant"
+        assert plan.review[0].suggested_memo == "persfin:ref-123"
+
+    def test_pairs_identical_purchases_when_counts_agree(self) -> None:
+        existing = [
+            PocketSmithTransaction(
+                id=number,
+                memo=f"persfin:old-{number}",
+                date="2026-09-18",
+                amount=-12.5,
+                payee="Coffee shop",
+            )
+            for number in (1, 2)
+        ]
+        transactions = [
+            _transaction(transaction_id=f"new-{ref}", entry_reference=ref)
+            for ref in ("a", "b")
+        ]
+
+        plan = plan_memo_migration(existing, transactions)
+
+        assert {update.new_memo for update in plan.updates} == {
+            "persfin:a",
+            "persfin:b",
+        }
+
+    def test_shared_old_id_is_left_for_review(self) -> None:
+        transactions = [
+            _transaction(transaction_id="same", entry_reference=ref)
+            for ref in ("a", "b")
+        ]
+
+        plan = plan_memo_migration(
+            [PocketSmithTransaction(id=1, memo="persfin:same")], transactions
+        )
+
+        assert plan.updates == ()
+        assert plan.review[0].reason == "old ID shared by 2 bank transactions"
 
 
 class TestMerchantUpdates:

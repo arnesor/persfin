@@ -19,6 +19,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from persfin.core.cli_config import CliConfig, SelectedAccount
+from persfin.core.run_lock import RunInProgressError, exclusive_run
 from persfin.schemas.schemas import AccountRef, BankSession, Transaction
 from persfin.services.merchant import merchant_details
 from persfin.services.pocketsmith import (
@@ -27,7 +28,6 @@ from persfin.services.pocketsmith import (
     PossibleDuplicatesError,
     SkippedTransaction,
     sync_transactions,
-    transaction_identity,
 )
 
 WINDOW_DAYS = 14
@@ -68,6 +68,7 @@ class SyncJob:
     sessions: dict[str, BankSession]
     state_file: Path
     log_dir: Path
+    lock_file: Path
     cutover_date: date | None
     open_pocketsmith: Callable[[], httpx.Client]
     fetch: Callable[[str, str], list[Transaction]]
@@ -142,39 +143,68 @@ def run_sync(
     dry_run: bool = False,
 ) -> int:
     """Run one unattended sync and return the process exit code."""
-    today = date.today()
-    handler = open_log(job.log_dir, today)
+    handler = open_log(job.log_dir, date.today())
     try:
-        state = load_state(job.state_file)
         if dry_run:
-            return _run_dry(job, state, today, from_date)
-        _warn_about_expiry(job, state)
-        if state.last_success == today and not force and from_date is None:
-            print("Already synced today. Use --force to run again.")
-            save_state(state, job.state_file)
-            return 0
-        try:
-            skipped = _sync_accounts(job, state, today, from_date, dry_run=False)
-        except Exception as exc:
-            _handle_failure(job, state, today, _as_problem(exc))
-            return 1
-        finally:
-            save_state(state, job.state_file)
+            return _run_dry(job, load_state(job.state_file), date.today(), from_date)
+        # The state is read under the lock, so a run that waited sees the result
+        # of the one before it.
+        with exclusive_run(job.lock_file):
+            return _run_locked(job, from_date, force=force)
+    except RunInProgressError as exc:
+        _log.error("%s", exc)
+        print(exc)
+        return 1
+    finally:
+        _log.removeHandler(handler)
+        handler.close()
+
+
+def _run_locked(job: SyncJob, from_date: date | None, *, force: bool) -> int:
+    today = date.today()
+    state = load_state(job.state_file)
+    _warn_about_expiry(job, state)
+    if state.last_success == today and not force and from_date is None:
+        print("Already synced today. Use --force to run again.")
+        save_state(state, job.state_file)
+        return 0
+    try:
+        skipped = _sync_accounts(job, state, today, from_date, dry_run=False)
+    except Exception as exc:
+        _handle_failure(job, state, today, _as_problem(exc))
+        return 1
+    finally:
+        save_state(state, job.state_file)
+    complete = _window_start(job, state, today, from_date) <= _window_start(
+        job, state, today, None
+    )
+    if complete:
         state.last_success = today
         state.failures = 0
         state.failure_alerted_on = None
         # Save before alerting so a crash there cannot lose the successful run.
         save_state(state, job.state_file)
-        _report_skipped(job, state, today, skipped)
-        save_state(state, job.state_file)
-        try:
-            job.signal_healthy()
-        except httpx.HTTPError as exc:
-            _log.warning("Health signal failed: %s", type(exc).__name__)
+    _report_skipped(job, state, today, skipped)
+    save_state(state, job.state_file)
+    if not complete:
+        message = "Only part of the automatic period was synced; the next run does it."
+        _log.info("%s", message)
+        print(message)
         return 0
-    finally:
-        _log.removeHandler(handler)
-        handler.close()
+    try:
+        job.signal_healthy()
+    except httpx.HTTPError as exc:
+        _log.warning("Health signal failed: %s", type(exc).__name__)
+    return 0
+
+
+def _window_start(
+    job: SyncJob, state: SyncState, today: date, from_date: date | None
+) -> date:
+    """Return the requested start, or the automatic one without a request."""
+    if from_date is None:
+        return sync_start_date(today, state.last_success, job.cutover_date)
+    return max(from_date, job.cutover_date) if job.cutover_date else from_date
 
 
 def _run_dry(
@@ -200,9 +230,7 @@ def _sync_accounts(
     dry_run: bool,
 ) -> list[SkippedTransaction]:
     """Sync every mapped account and return the transactions left out."""
-    start = sync_start_date(today, state.last_success, job.cutover_date)
-    if from_date is not None:
-        start = max(from_date, job.cutover_date) if job.cutover_date else from_date
+    start = _window_start(job, state, today, from_date)
     targets = _targets(job)
     skipped: list[SkippedTransaction] = []
     _log.info("%s from %s", "Dry run" if dry_run else "Sync", start)
@@ -232,11 +260,11 @@ def _targets(job: SyncJob) -> list[tuple[AccountRef, int]]:
         if session is None or not session.is_valid():
             raise SyncProblem(_LOGIN_NEEDED)
         for selected in bank.accounts:
-            mapping = (
-                job.config.pocketsmith.mappings.get(selected.iban)
-                if selected.iban
-                else None
-            )
+            if not selected.iban:
+                # Mappings are keyed by IBAN, so this account is CSV export only.
+                _log.info("Ignored an account without an IBAN")
+                continue
+            mapping = job.config.pocketsmith.mappings.get(selected.iban)
             if mapping is None:
                 raise SyncProblem("An account has no PocketSmith mapping.")
             if mapping.transaction_account_id is None:
@@ -350,9 +378,21 @@ def _report_skipped(
 
 
 def _skip_key(item: SkippedTransaction) -> str:
+    # Uses raw values, because a skipped record can have an unreadable amount.
     # Hashed so the state file holds no transaction details.
-    identity = f"{item.reason}|{transaction_identity(item.transaction, '')}"
-    return hashlib.sha256(identity.encode()).hexdigest()
+    transaction = item.transaction
+    identity = [
+        item.reason,
+        transaction.entry_reference
+        or [
+            transaction.booking_date,
+            transaction.transaction_amount.amount,
+            transaction.transaction_amount.currency,
+            transaction.credit_debit_indicator,
+            transaction.remittance_information,
+        ],
+    ]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
 def _alert(job: SyncJob, title: str, message: str) -> bool:

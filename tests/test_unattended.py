@@ -1,6 +1,7 @@
 """Tests for the unattended sync."""
 
 import json
+import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -25,10 +26,12 @@ from persfin.schemas.schemas import (
 )
 from persfin.unattended import (
     SyncJob,
+    SyncState,
     load_state,
     log_files,
     open_log,
     run_sync,
+    save_state,
     sync_start_date,
 )
 
@@ -96,6 +99,7 @@ class Harness:
             sessions={"Bank|NO": session},
             state_file=self.tmp_path / "state.json",
             log_dir=self.tmp_path / "logs",
+            lock_file=self.tmp_path / "run.lock",
             cutover_date=None,
             open_pocketsmith=lambda: httpx.Client(
                 base_url="https://pocketsmith.test",
@@ -295,3 +299,72 @@ def test_log_is_private_and_old_logs_are_deleted(tmp_path: Path) -> None:
     assert not old.exists()
     assert kept.exists()
     assert (tmp_path / f"sync_{TODAY}.log").stat().st_mode & 0o777 == 0o600
+
+
+def test_narrow_manual_run_does_not_hide_missed_days(harness: Harness) -> None:
+    job = harness.job()
+    last_success = TODAY - timedelta(days=40)
+    save_state(SyncState(last_success=last_success), job.state_file)
+
+    assert run_sync(job, from_date=TODAY - timedelta(days=2)) == 0
+    assert load_state(job.state_file).last_success == last_success
+    assert harness.health_signals == 0
+
+    assert run_sync(job, from_date=TODAY - timedelta(days=60)) == 0
+    assert load_state(job.state_file).last_success == TODAY
+    assert harness.health_signals == 1
+
+
+def test_malformed_record_does_not_block_valid_ones(harness: Harness) -> None:
+    malformed = _transaction(
+        transaction_id=None,
+        entry_reference=None,
+        transaction_amount=Amount(amount="abc", currency="NOK"),
+    )
+    harness.result = [malformed, _transaction()]
+
+    assert run_sync(harness.job()) == 0
+
+    assert harness.posts == 1
+    assert "1 booked" in harness.alerts[0][1]
+    assert harness.health_signals == 1
+
+
+def test_overlapping_runs_upload_once(harness: Harness) -> None:
+    harness.result = [_transaction()]
+    fetching, proceed = threading.Event(), threading.Event()
+    original_fetch = harness._fetch
+
+    def slow_fetch(uid: str, date_from: str) -> list[Transaction]:
+        fetching.set()
+        assert proceed.wait(timeout=5)
+        return original_fetch(uid, date_from)
+
+    job = replace(harness.job(), fetch=slow_fetch)
+    first = threading.Thread(target=run_sync, args=(job,), kwargs={"force": True})
+    second = threading.Thread(target=run_sync, args=(job,), kwargs={"force": True})
+    first.start()
+    assert fetching.wait(timeout=5)
+    second.start()
+    second.join(timeout=0.2)
+    assert second.is_alive()
+    proceed.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert harness.fetches == 2
+    assert harness.posts == 1
+
+
+def test_account_without_iban_does_not_block_others(harness: Harness) -> None:
+    harness.result = [_transaction()]
+    job = harness.job()
+    card = AccountRef(uid="card", identification_hash="hash")
+    job.config.enable_banking.banks[0].accounts.append(
+        SelectedAccount.from_account(card)
+    )
+
+    assert run_sync(job) == 0
+
+    assert harness.posts == 1
+    assert harness.alerts == []

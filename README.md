@@ -162,6 +162,8 @@ uv run persfin-cli migrate-memos -fd 2026-10-01          # dry run
 uv run persfin-cli migrate-memos -fd 2026-10-01 --apply
 ```
 
+Memos are changed only when the match is certain. Others are listed for review,
+with a memo to paste in PocketSmith if it is the same transaction.
 Applying first saves the previous memos to `~/.persfin/memo_backup_*.csv`.
 
 The merchant shown in PocketSmith is the counterparty's name followed by any
@@ -259,6 +261,13 @@ uv run persfin-cli login --push-only     # on the PC: copy the session again
 .venv/bin/persfin-cli sync --force       # on the Pi: sync again today
 deploy/update.sh                         # on the Pi: review and install updates
 ```
+
+Only one run at a time can write to PocketSmith on each machine. This cannot stop
+the PC and the Pi from overlapping, so do not use `--pocketsmith` on the PC around
+07:00 and 13:00 once the timer is running.
+
+A `sync --from-date` that starts later than the automatic period does not count as
+the daily sync, so the next run still covers the days in between.
 
 Logs contain transaction details, are readable only by the `persfin` user, and
 are deleted after 90 days.

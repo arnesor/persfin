@@ -164,11 +164,9 @@ def transaction_identity(transaction: Transaction, account_uid: str) -> str:
     Uses ``entry_reference`` because Enable Banking guarantees that it is
     immutable across sessions, unlike ``transaction_id``.
     """
-    source_id = _clean_id(transaction.entry_reference) or _clean_id(
-        transaction.transaction_id
-    )
-    if source_id:
-        return f"{_MEMO_PREFIX}{source_id}"
+    entry_reference = _clean_id(transaction.entry_reference)
+    if entry_reference:
+        return f"{_MEMO_PREFIX}{entry_reference}"
 
     raw_identity = "\x1f".join(
         (
@@ -205,15 +203,22 @@ class MemoUpdate:
 
 
 @dataclass(frozen=True)
+class MemoReview:
+    """A PocketSmith record whose memo needs a decision by the user."""
+
+    transaction: PocketSmithTransaction
+    reason: str
+    suggested_memo: str | None = None
+
+
+@dataclass(frozen=True)
 class MemoMigrationPlan:
     """Memo changes needed for one PocketSmith account."""
 
     updates: tuple[MemoUpdate, ...]
     matched_by_content: int
-    payee_differs: tuple[PocketSmithTransaction, ...]
     current: int
-    conflicts: tuple[PocketSmithTransaction, ...]
-    unmatched: tuple[PocketSmithTransaction, ...]
+    review: tuple[MemoReview, ...]
 
 
 def plan_memo_migration(
@@ -221,13 +226,13 @@ def plan_memo_migration(
 ) -> MemoMigrationPlan:
     """Plan rewriting legacy memos to ``entry_reference`` without changing anything.
 
-    Only memos written by persfin are considered. Memos whose ``transaction_id``
-    has changed at the bank are paired by date and amount instead. Records whose
-    new memo is already used, or that match no fetched bank transaction, are
-    reported instead of changed.
+    Only memos written by persfin are considered. A ``transaction_id`` is not
+    guaranteed to be unique, so it is trusted only when it identifies a single
+    bank transaction. Memos whose ID has changed at the bank are paired by date,
+    amount, and merchant instead. Everything else is left for the user to review.
     """
     stable_memos: set[str] = set()
-    replacements: dict[str, str] = {}
+    replacements: dict[str, set[str]] = {}
     for transaction in transactions:
         entry_reference = _clean_id(transaction.entry_reference)
         if transaction.status != "BOOK" or entry_reference is None:
@@ -235,26 +240,31 @@ def plan_memo_migration(
         stable = f"{_MEMO_PREFIX}{entry_reference}"
         stable_memos.add(stable)
         legacy = _legacy_identity(transaction)
-        if legacy is not None and legacy != stable:
-            replacements[legacy] = stable
+        if legacy is not None:
+            replacements.setdefault(legacy, set()).add(stable)
 
     existing_memos = {item.memo for item in existing if item.memo}
     updates: list[MemoUpdate] = []
-    conflicts: list[PocketSmithTransaction] = []
-    unmatched: list[PocketSmithTransaction] = []
+    review: list[MemoReview] = []
+    outdated: list[PocketSmithTransaction] = []
     current = 0
     for item in existing:
         memo = item.memo
         if memo is None or not memo.startswith(_MEMO_PREFIX):
             continue
+        targets = replacements.get(memo, set())
         if memo in stable_memos:
             current += 1
-        elif memo not in replacements:
-            unmatched.append(item)
-        elif replacements[memo] in existing_memos:
-            conflicts.append(item)
+        elif not targets:
+            outdated.append(item)
+        elif len(targets) > 1:
+            review.append(
+                MemoReview(item, f"old ID shared by {len(targets)} bank transactions")
+            )
+        elif targets <= existing_memos:
+            review.append(MemoReview(item, "new memo is already used"))
         else:
-            updates.append(MemoUpdate(item.id, memo, replacements[memo]))
+            updates.append(MemoUpdate(item.id, memo, next(iter(targets))))
 
     taken = existing_memos | {update.new_memo for update in updates}
     available = [
@@ -265,15 +275,12 @@ def plan_memo_migration(
         and transaction_identity(transaction, "") not in taken
         and _legacy_identity(transaction) not in existing_memos
     ]
-    content_updates, payee_differs, unmatched = _match_by_content(unmatched, available)
-    updates.extend(content_updates)
+    content_updates, content_review = _match_by_content(outdated, available)
     return MemoMigrationPlan(
-        updates=tuple(updates),
+        updates=(*updates, *content_updates),
         matched_by_content=len(content_updates),
-        payee_differs=tuple(payee_differs),
         current=current,
-        conflicts=tuple(conflicts),
-        unmatched=tuple(unmatched),
+        review=(*review, *content_review),
     )
 
 
@@ -335,33 +342,16 @@ def plan_merchant_updates(
 
 def _match_by_content(
     items: list[PocketSmithTransaction], transactions: list[Transaction]
-) -> tuple[
-    list[MemoUpdate], list[PocketSmithTransaction], list[PocketSmithTransaction]
-]:
-    """Pair records by date and amount when both sides have the same count.
+) -> tuple[list[MemoUpdate], list[MemoReview]]:
+    """Pair records that agree on date, amount, and merchant.
 
-    PocketSmith splits share one memo, so they are added up and matched as one.
-    Returns the updates, paired records whose payee differs, and the rest.
+    Several identical purchases are paired only when both sides have the same
+    number of them, since it then does not matter which is which. PocketSmith
+    splits share one memo, so they are added up and matched as one.
     """
     splits: dict[str, list[PocketSmithTransaction]] = {}
     for item in items:
         splits.setdefault(item.memo or "", []).append(item)
-
-    remote: dict[tuple[str, Decimal], list[list[PocketSmithTransaction]]] = {}
-    unmatched: list[PocketSmithTransaction] = []
-    for group in splits.values():
-        first_date = group[0].date
-        amounts = [
-            Decimal(str(item.amount)) for item in group if item.amount is not None
-        ]
-        if (
-            first_date is None
-            or len(amounts) != len(group)
-            or any(item.date != first_date for item in group)
-        ):
-            unmatched.extend(group)
-            continue
-        remote.setdefault((first_date, sum(amounts, Decimal(0))), []).append(group)
 
     bank: dict[tuple[str, Decimal], list[Transaction]] = {}
     for transaction in transactions:
@@ -371,44 +361,101 @@ def _match_by_content(
             continue
         bank.setdefault(key, []).append(transaction)
 
-    updates: list[MemoUpdate] = []
-    payee_differs: list[PocketSmithTransaction] = []
-    for key, groups in remote.items():
-        candidates = bank.get(key, [])
-        if len(candidates) != len(groups):
-            unmatched.extend(item for group in groups for item in group)
+    review: list[MemoReview] = []
+    # Groups that agree with bank transactions, by date, amount, and merchant.
+    identical: dict[
+        tuple[str, Decimal, str],
+        tuple[list[list[PocketSmithTransaction]], list[Transaction]],
+    ] = {}
+    for group in splits.values():
+        remote_key = _date_and_total(group)
+        candidates = bank.get(remote_key, []) if remote_key is not None else []
+        merchants = {
+            _merchant_key(transaction)
+            for transaction in candidates
+            if _same_payee(group, transaction)
+        }
+        if remote_key is None or len(merchants) != 1:
+            reason = "different merchant" if candidates else "no matching transaction"
+            if len(merchants) > 1:
+                reason = "several possible merchants"
+            suggestion = (
+                transaction_identity(candidates[0], "")
+                if len(candidates) == 1
+                else None
+            )
+            review.extend(MemoReview(item, reason, suggestion) for item in group)
             continue
-        remaining = list(candidates)
-        without_payee_match: list[list[PocketSmithTransaction]] = []
-        pairs: list[tuple[list[PocketSmithTransaction], Transaction]] = []
-        for group in groups:
-            match = next((t for t in remaining if _same_payee(group, t)), None)
-            if match is None:
-                without_payee_match.append(group)
-                continue
-            remaining.remove(match)
-            pairs.append((group, match))
-        for group, transaction in zip(without_payee_match, remaining, strict=True):
-            payee_differs.extend(group)
-            pairs.append((group, transaction))
-        updates.extend(
-            MemoUpdate(item.id, item.memo or "", transaction_identity(transaction, ""))
-            for group, transaction in pairs
-            for item in group
+        merchant = merchants.pop()
+        groups, _ = identical.setdefault(
+            (*remote_key, merchant),
+            ([], [t for t in candidates if _merchant_key(t) == merchant]),
         )
-    return updates, payee_differs, unmatched
+        groups.append(group)
+
+    updates: list[MemoUpdate] = []
+    for groups, matches in identical.values():
+        if len(groups) != len(matches):
+            review.extend(
+                MemoReview(item, "number of identical transactions differs")
+                for group in groups
+                for item in group
+            )
+            continue
+        remaining = list(matches)
+        # The old payee text can still tell purchases at one merchant apart.
+        for group in sorted(
+            groups,
+            key=lambda group: not any(_has_legacy_payee(group, t) for t in matches),
+        ):
+            match = next(
+                (t for t in remaining if _has_legacy_payee(group, t)), remaining[0]
+            )
+            remaining.remove(match)
+            new_memo = transaction_identity(match, "")
+            updates.extend(
+                MemoUpdate(item.id, item.memo or "", new_memo) for item in group
+            )
+    return updates, review
 
 
-def _same_payee(group: list[PocketSmithTransaction], transaction: Transaction) -> bool:
-    expected = {
-        searchable(_legacy_description(transaction)),
-        searchable(merchant_details(transaction).merchant),
-    }
-    return any(
-        searchable(payee) in expected
+def _date_and_total(
+    group: list[PocketSmithTransaction],
+) -> tuple[str, Decimal] | None:
+    """Return the shared date and summed amount, or ``None`` if unclear."""
+    first_date = group[0].date
+    amounts = [Decimal(str(item.amount)) for item in group if item.amount is not None]
+    if (
+        first_date is None
+        or len(amounts) != len(group)
+        or any(item.date != first_date for item in group)
+    ):
+        return None
+    return first_date, sum(amounts, Decimal(0))
+
+
+def _merchant_key(transaction: Transaction) -> str:
+    return searchable(merchant_details(transaction).merchant)
+
+
+def _payees(group: list[PocketSmithTransaction]) -> set[str]:
+    return {
+        searchable(payee)
         for item in group
         for payee in (item.payee, item.original_payee)
         if payee
+    }
+
+
+def _has_legacy_payee(
+    group: list[PocketSmithTransaction], transaction: Transaction
+) -> bool:
+    return searchable(_legacy_description(transaction)) in _payees(group)
+
+
+def _same_payee(group: list[PocketSmithTransaction], transaction: Transaction) -> bool:
+    return _has_legacy_payee(group, transaction) or (
+        _merchant_key(transaction) in _payees(group)
     )
 
 
@@ -447,6 +494,12 @@ def sync_transactions(
     missing_ids: list[Transaction] = []
     skipped: list[SkippedTransaction] = []
     duplicates = pending = invalid = 0
+    # Collected here so malformed records are never parsed again by the guard.
+    recognised = {
+        f"{_MEMO_PREFIX}{entry_reference}"
+        for transaction in transactions
+        if (entry_reference := _clean_id(transaction.entry_reference))
+    }
 
     for transaction in transactions:
         if transaction.status == "PDNG":
@@ -476,14 +529,13 @@ def sync_transactions(
             continue
 
         identity = transaction_identity(transaction, account_uid)
-        if not _clean_id(transaction.entry_reference) and not _clean_id(
-            transaction.transaction_id
-        ):
+        if not _clean_id(transaction.entry_reference):
             occurrence = fallback_occurrences.get(identity, 0) + 1
             fallback_occurrences[identity] = occurrence
             if occurrence > 1:
                 identity = f"{identity}:{occurrence}"
-        if identity in identities or _legacy_identity(transaction) in identities:
+        recognised.add(identity)
+        if identity in identities:
             duplicates += 1
             continue
         # A missing transaction_id marks a record the bank has not finalised, whose
@@ -509,7 +561,7 @@ def sync_transactions(
         to_create.append((transaction_date, signed_amount, payload))
 
     _guard_against_changed_ids(
-        existing, transactions, account_uid, [(day, amt) for day, amt, _ in to_create]
+        existing, recognised, [(day, amount) for day, amount, _ in to_create]
     )
     if not dry_run:
         for _, _, payload in to_create:
@@ -531,15 +583,10 @@ def sync_transactions(
 
 def _guard_against_changed_ids(
     existing: list[PocketSmithTransaction],
-    transactions: list[Transaction],
-    account_uid: str,
+    recognised: set[str],
     to_create: list[tuple[date, Decimal]],
 ) -> None:
     """Stop when new transactions look like persfin records with outdated IDs."""
-    recognised = {transaction_identity(item, account_uid) for item in transactions}
-    recognised.update(
-        legacy for item in transactions if (legacy := _legacy_identity(item))
-    )
     # Splits share one memo, so add them up to the original bank amount.
     totals: dict[tuple[str, str], Decimal] = {}
     for item in existing:
