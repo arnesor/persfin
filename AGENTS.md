@@ -2,11 +2,24 @@
 
 ## Commands
 
-- Use Python 3.13+ and `uv`; install the locked environment with `uv sync --all-groups`.
+- Use Python 3.13+ and `uv`; install the locked environment with `uv sync`.
 - Run the API with `uv run uvicorn persfin.main:app --reload` or `uv run persfin`.
 - Run the interactive bank-import CLI with `uv run persfin-cli [--from-date YYYY-MM-DD]`.
-- Verify changes with `uv run ruff check src tests`, `uv run mypy src`, and `uv run pytest`.
+- Verify changes with the same checks as CI: `uv run pre-commit run --all-files`
+  (ruff, rumdl and file checks; fixes files in place),
+  `uv run mypy src tests` (strict), `uv run deptry .`, and `uv run pytest`.
+  CI also requires at least 50% coverage.
   Run one test with `uv run pytest tests/test_main.py::TestConnect::test_returns_auth_url`.
+
+## Project Template
+
+- Tooling and CI files come from [uv-template](https://github.com/arnesor/uv-template) through cruft.
+  Check for template changes with `cruft check` and apply them with `cruft update`.
+  Make changes that suit all projects in the template, not here.
+- `.cruft.json` skips `uv.lock` and `tests/test_main.py`; run `uv lock` after an update.
+- persfin deliberately requires Python 3.13, while the template supports 3.12.
+  Keep this in `pyproject.toml`, `tests.yml`, `sonar-project.properties` and `CONTRIBUTING.md`.
+- Raising `project.version` on `main` publishes a GitHub release.
 
 ## Application Boundaries
 
