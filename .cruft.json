@@ -1,0 +1,35 @@
+{
+  "template": "https://github.com/arnesor/uv-template.git",
+  "commit": "843ab58f0a1b43b43cd4948092cbc293b82ae456",
+  "checkout": null,
+  "context": {
+    "cookiecutter": {
+      "project_name": "persfin",
+      "package_name": "persfin",
+      "friendly_name": "PersFin",
+      "copyright_owner": "Arne Sørli",
+      "copyright_year": "2026",
+      "author": "Arne Sørli",
+      "email": "arnesor@users.noreply.github.com",
+      "github_organization": "arnesor",
+      "version": "0.1.0",
+      "script_support": "none",
+      "license": "MIT",
+      "code_quality_level": "Medium",
+      "_copy_without_render": [
+        "*.rst_t"
+      ],
+      "_jinja2_env_vars": {
+        "lstrip_blocks": true,
+        "trim_blocks": true
+      },
+      "_template": "https://github.com/arnesor/uv-template.git",
+      "_commit": "843ab58f0a1b43b43cd4948092cbc293b82ae456"
+    }
+  },
+  "directory": null,
+  "skip": [
+    "uv.lock",
+    "tests/test_main.py"
+  ]
+}

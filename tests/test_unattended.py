@@ -1,6 +1,7 @@
 """Tests for the unattended sync."""
 
 import json
+import sys
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -298,7 +299,8 @@ def test_log_is_private_and_old_logs_are_deleted(tmp_path: Path) -> None:
 
     assert not old.exists()
     assert kept.exists()
-    assert (tmp_path / f"sync_{TODAY}.log").stat().st_mode & 0o777 == 0o600
+    if sys.platform != "win32":  # POSIX permissions only
+        assert (tmp_path / f"sync_{TODAY}.log").stat().st_mode & 0o777 == 0o600
 
 
 def test_narrow_manual_run_does_not_hide_missed_days(harness: Harness) -> None:

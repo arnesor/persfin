@@ -3,6 +3,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from pytest_mock import MockerFixture
 
 from persfin.cli import (
     _configured_sessions,
@@ -40,7 +41,7 @@ def _account(uid: str, iban: str, name: str) -> AccountRef:
     )
 
 
-def test_prompts_for_multiple_accounts(monkeypatch) -> None:
+def test_prompts_for_multiple_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
     accounts = [
         _account("one", "NO11111111111", "Daily"),
         _account("two", "NO22222222222", "Savings"),
@@ -53,7 +54,7 @@ def test_prompts_for_multiple_accounts(monkeypatch) -> None:
 
 
 def test_configured_sessions_filter_accounts_and_warn_for_missing(
-    capsys,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     available = _account("one", "NO11111111111", "Daily")
     bank = SelectedBank(
@@ -111,7 +112,7 @@ def test_configured_account_falls_back_to_identification_hash() -> None:
 
 
 def test_resolves_and_persists_mapped_and_skipped_accounts_once(
-    monkeypatch, mocker, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
     config_path = tmp_path / "config.json"
     monkeypatch.setattr("persfin.cli._CONFIG_FILE", config_path)
@@ -147,7 +148,7 @@ def test_resolves_and_persists_mapped_and_skipped_accounts_once(
 
 
 def test_rejects_removed_pocketsmith_destination(
-    monkeypatch, mocker, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
     monkeypatch.setattr("persfin.cli._CONFIG_FILE", tmp_path / "config.json")
     config = CliConfig()
@@ -173,7 +174,9 @@ def test_rejects_removed_pocketsmith_destination(
         _resolve_pocketsmith_mappings(config, sessions, client)
 
 
-def test_rejects_destination_shared_by_multiple_source_ibans(mocker) -> None:
+def test_rejects_destination_shared_by_multiple_source_ibans(
+    mocker: MockerFixture,
+) -> None:
     config = CliConfig()
     for iban in ("NO11111111111", "NO22222222222"):
         config.pocketsmith.mappings[iban] = PocketSmithMapping(
@@ -196,7 +199,7 @@ def test_rejects_destination_shared_by_multiple_source_ibans(mocker) -> None:
 
 
 def test_missing_session_reauthenticates_configured_bank(
-    monkeypatch, mocker, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
 ) -> None:
     account = _account("one", "NO11111111111", "Daily")
     config = CliConfig()
@@ -233,7 +236,7 @@ def test_missing_session_reauthenticates_configured_bank(
     )
     mocker.patch("persfin.cli.webbrowser.open")
 
-    def finish_auth(known_ids, timeout):
+    def finish_auth(known_ids: set[str], timeout: int) -> str:
         store.put(SessionResponse(session_id="new-session", accounts=[account]))
         return "new-session"
 

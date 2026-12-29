@@ -1,5 +1,6 @@
 """Tests for the lock between runs."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from persfin.core.run_lock import RunInProgressError, exclusive_run
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="No lock on Windows")
 def test_second_run_gives_up_after_the_timeout(tmp_path: Path) -> None:
     path = tmp_path / "run.lock"
 

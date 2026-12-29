@@ -27,7 +27,9 @@ from persfin.schemas.schemas import (
 runner = CliRunner()
 
 
-def _configure_paths(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
+def _configure_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[Path, Path]:
     config_path = tmp_path / "config.json"
     cache_path = tmp_path / "sessions.json"
     monkeypatch.setattr("persfin.cli._CONFIG_FILE", config_path)
@@ -72,7 +74,9 @@ def _save_session() -> None:
     _save_session_cache({_cache_key("TestBank", "NO"): session})
 
 
-def test_list_all_hides_session_token(monkeypatch, tmp_path: Path) -> None:
+def test_list_all_hides_session_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     config_path, _ = _configure_paths(monkeypatch, tmp_path)
     save_cli_config(_config(), config_path)
     _save_session()
@@ -85,7 +89,9 @@ def test_list_all_hides_session_token(monkeypatch, tmp_path: Path) -> None:
     assert "secret-session-id" not in result.stdout
 
 
-def test_clear_sessions_preserves_configuration(monkeypatch, tmp_path: Path) -> None:
+def test_clear_sessions_preserves_configuration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     config_path, cache_path = _configure_paths(monkeypatch, tmp_path)
     save_cli_config(_config(), config_path)
     _save_session()
@@ -98,7 +104,7 @@ def test_clear_sessions_preserves_configuration(monkeypatch, tmp_path: Path) -> 
 
 
 def test_clear_enablebanking_preserves_sessions_and_mappings(
-    monkeypatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     config_path, cache_path = _configure_paths(monkeypatch, tmp_path)
     save_cli_config(_config(), config_path)
@@ -113,7 +119,7 @@ def test_clear_enablebanking_preserves_sessions_and_mappings(
 
 
 def test_clear_all_removes_configuration_and_sessions(
-    monkeypatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     config_path, cache_path = _configure_paths(monkeypatch, tmp_path)
     save_cli_config(_config(), config_path)
@@ -126,7 +132,9 @@ def test_clear_all_removes_configuration_and_sessions(
     assert not cache_path.exists()
 
 
-def test_clear_missing_sessions_succeeds(monkeypatch, tmp_path: Path) -> None:
+def test_clear_missing_sessions_succeeds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     _configure_paths(monkeypatch, tmp_path)
 
     result = runner.invoke(cli_app, ["config", "clear", "sessions"])
@@ -136,7 +144,7 @@ def test_clear_missing_sessions_succeeds(monkeypatch, tmp_path: Path) -> None:
 
 
 def test_list_malformed_sessions_does_not_expose_contents(
-    monkeypatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _, cache_path = _configure_paths(monkeypatch, tmp_path)
     cache_path.write_text(
@@ -152,7 +160,7 @@ def test_list_malformed_sessions_does_not_expose_contents(
 
 @pytest.mark.parametrize("apply", [False, True])
 def test_migrate_memos_changes_pocketsmith_only_with_apply(
-    monkeypatch, tmp_path: Path, apply: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, apply: bool
 ) -> None:
     config_path, _ = _configure_paths(monkeypatch, tmp_path)
     save_cli_config(_config(), config_path)
@@ -203,7 +211,9 @@ def test_migrate_memos_changes_pocketsmith_only_with_apply(
     assert len(list(tmp_path.glob("memo_backup_42_*.csv"))) == int(apply)
 
 
-def test_migrate_memos_stops_without_valid_session(monkeypatch, tmp_path: Path) -> None:
+def test_migrate_memos_stops_without_valid_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     config_path, _ = _configure_paths(monkeypatch, tmp_path)
     save_cli_config(_config(), config_path)
 
@@ -213,7 +223,9 @@ def test_migrate_memos_stops_without_valid_session(monkeypatch, tmp_path: Path) 
     assert "nothing was changed" in result.output
 
 
-def test_migrate_memos_reports_rate_limit(monkeypatch, tmp_path: Path) -> None:
+def test_migrate_memos_reports_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     _configure_paths(monkeypatch, tmp_path)
 
     def limited(*args: object) -> None:
@@ -233,7 +245,7 @@ def test_migrate_memos_reports_rate_limit(monkeypatch, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("returncode", [0, 255])
 def test_login_push_only_copies_session_over_ssh(
-    monkeypatch, tmp_path: Path, returncode: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
 ) -> None:
     _, cache_path = _configure_paths(monkeypatch, tmp_path)
     _save_session()
@@ -261,7 +273,7 @@ def test_login_push_only_copies_session_over_ssh(
 
 @pytest.mark.parametrize(("options", "expected"), [([], 0), (["--apply"], 2)])
 def test_update_merchants_changes_only_merchant_and_note(
-    monkeypatch, tmp_path: Path, options: list[str], expected: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, options: list[str], expected: int
 ) -> None:
     config_path, _ = _configure_paths(monkeypatch, tmp_path)
     save_cli_config(_config(), config_path)

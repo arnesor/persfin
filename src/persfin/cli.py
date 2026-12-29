@@ -37,7 +37,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 import httpx
 import polars as pl
@@ -302,7 +302,10 @@ def _start_server_thread() -> None:
     certdir = Path(__file__).parent.parent.parent / "firefly" / "certs"
     certfile = certdir / "localhost+2.pem"
     keyfile = certdir / "localhost+2-key.pem"
-    assert certfile.exists() and keyfile.exists()
+    if not (certfile.exists() and keyfile.exists()):
+        raise SystemExit(
+            f"Missing HTTPS certificate files in {certdir}. See the README for setup."
+        )
     config = uvicorn.Config(
         app,
         host="127.0.0.1",
@@ -883,7 +886,7 @@ def _load_session_cache() -> dict[str, BankSession]:
     if not cache_file.exists():
         return {}
     try:
-        raw: dict = json.loads(cache_file.read_text(encoding="utf-8"))
+        raw: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8"))
         return {k: BankSession.model_validate(v) for k, v in raw.items()}
     except Exception:
         print("Could not read session cache; starting fresh.")
@@ -1232,8 +1235,11 @@ def _push_session_cache(host: str) -> bool:
     try:
         content = _CACHE_FILE.read_bytes()
         return (
-            subprocess.run(
-                ["ssh", "--", host, script], input=content, check=False
+            # The host is the user's own setting, and "--" keeps it from being an option.
+            subprocess.run(  # noqa: S603
+                ["ssh", "--", host, script],  # noqa: S607 - ssh is found on PATH
+                input=content,
+                check=False,
             ).returncode
             == 0
         )

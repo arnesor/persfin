@@ -11,9 +11,11 @@ import json
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 import typer
+from pytest_mock import MockerFixture
 
 from persfin.cli import (
     PocketSmithSyncConfig,
@@ -357,7 +359,7 @@ class TestPocketSmithOutput:
         assert "1 missing a stable ID" in output
 
     def test_empty_source_account_still_prints_zero_result(
-        self, tmp_path: Path, mocker, capsys: pytest.CaptureFixture[str]
+        self, tmp_path: Path, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
     ) -> None:
         account = AccountRef(
             uid="source-uid",
@@ -386,7 +388,7 @@ class TestPocketSmithOutput:
         )
 
     def test_csv_uses_enriched_transaction_description(
-        self, tmp_path: Path, mocker
+        self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         account = AccountRef(
             uid="source-uid",
@@ -428,7 +430,7 @@ class TestDebugCsv:
         self, tmp_path: Path
     ) -> None:
         path = tmp_path / "account_debug.csv"
-        records = [
+        records: list[dict[str, object]] = [
             {
                 "transaction_id": "bank-1",
                 "remittance_information": ["Invoice", "123"],
@@ -482,7 +484,7 @@ class TestDebugCsv:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
     def test_export_writes_enable_banking_and_pocketsmith_debug_files(
-        self, tmp_path: Path, mocker
+        self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         account = AccountRef(
             uid="source-uid",
@@ -515,7 +517,7 @@ class TestDebugCsv:
             return_value=TransactionsResponse(transactions=[transaction]),
         )
 
-        def fake_sync_transactions(**kwargs):
+        def fake_sync_transactions(**kwargs: Any) -> PocketSmithSyncResult:
             callback = kwargs["existing_transactions_callback"]
             callback([pocketsmith_transaction])
             return PocketSmithSyncResult(
@@ -554,7 +556,7 @@ class TestDebugCsv:
         assert json.loads(pocketsmith_rows[0]["labels"]) == ["debug"]
 
     def test_successful_empty_response_clears_account_debug_file(
-        self, tmp_path: Path, mocker
+        self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         debug_path = tmp_path / "NO11111111111_debug.csv"
         debug_path.write_text("stale data", encoding="utf-8")
@@ -576,7 +578,7 @@ class TestDebugCsv:
         assert debug_path.read_text(encoding="utf-8") == ""
 
     def test_later_page_failure_preserves_received_debug_records(
-        self, tmp_path: Path, mocker
+        self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         account = AccountRef(
             uid="source-uid",
@@ -611,7 +613,7 @@ class TestDebugCsv:
         assert json.loads(rows[0]["transaction_id"]) == "first-page"
 
     def test_debug_write_failure_does_not_suppress_normal_csv(
-        self, tmp_path: Path, mocker, capsys: pytest.CaptureFixture[str]
+        self, tmp_path: Path, mocker: MockerFixture, capsys: pytest.CaptureFixture[str]
     ) -> None:
         account = AccountRef(
             uid="source-uid",
@@ -642,7 +644,7 @@ class TestDebugCsv:
         assert "Could not write Enable Banking debug CSV" in capsys.readouterr().out
 
     def test_first_page_failure_removes_stale_debug_file(
-        self, tmp_path: Path, mocker
+        self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
         debug_path = tmp_path / "NO11111111111_debug.csv"
         debug_path.write_text("stale data", encoding="utf-8")

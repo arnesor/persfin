@@ -15,4 +15,3 @@ By using this application, you agree that:
 - No guarantees are made regarding accuracy or availability
 
 You may revoke access at any time through your bank.
-
