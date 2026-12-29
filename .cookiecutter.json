@@ -1,0 +1,23 @@
+{
+  "_commit": "843ab58f0a1b43b43cd4948092cbc293b82ae456",
+  "_copy_without_render": [
+    "*.rst_t"
+  ],
+  "_jinja2_env_vars": {
+    "lstrip_blocks": true,
+    "trim_blocks": true
+  },
+  "_template": "https://github.com/arnesor/uv-template.git",
+  "author": "Arne Sørli",
+  "code_quality_level": "Medium",
+  "copyright_owner": "Arne Sørli",
+  "copyright_year": "2026",
+  "email": "arnesor@users.noreply.github.com",
+  "friendly_name": "PersFin",
+  "github_organization": "arnesor",
+  "license": "MIT",
+  "package_name": "persfin",
+  "project_name": "persfin",
+  "script_support": "none",
+  "version": "0.1.0"
+}
