@@ -28,7 +28,8 @@ For Python, also consider:
 - mutable state and side effects
 - supported Python versions
 
-Read surrounding code when necessary. Do not review the diff in isolation.
+Read surrounding code when necessary.
+Do not review the diff in isolation.
 
 Report findings first, ordered by severity.
 

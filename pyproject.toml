@@ -86,6 +86,10 @@ reflow-length-exemptions = true
 reflow-mode = "semantic-line-breaks"
 tables = false
 
+[tool.rumdl.per-file-ignores]
+".opencode/**" = ["MD041"]  # Agent files start with front matter
+"{privacy,terms}.md" = ["MD025"]  # Pages has both a front matter title and a heading
+
 [tool.ruff]
 force-exclude = true  # Apply excludes to pre-commit
 show-fixes = true
