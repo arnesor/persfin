@@ -30,7 +30,7 @@ Request features on the [Issue Tracker].
 
 ## How to set up your development environment
 
-You need Python 3.12+ and [uv]:
+You need Python 3.13+ and [uv]:
 
 1. Install [uv] if you haven't already.
    Refer to the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/).

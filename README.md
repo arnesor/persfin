@@ -1,4 +1,17 @@
-# persfin
+# PersFin
+
+[![Tests](https://github.com/arnesor/persfin/actions/workflows/tests.yml/badge.svg)][tests]
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=arnesor_persfin&metric=coverage)][sonarcov]
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=arnesor_persfin&metric=alert_status)][sonarquality]
+
+[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit&logoColor=white)][pre-commit]
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+
+[tests]: https://github.com/arnesor/persfin/actions?workflow=Tests
+[sonarcov]: https://sonarcloud.io/summary/overall?id=arnesor_persfin
+[sonarquality]: https://sonarcloud.io/summary/overall?id=arnesor_persfin
+[pre-commit]: https://github.com/pre-commit/pre-commit
 
 Personal finance code that fetches European bank transactions via [Enable Banking].
 
@@ -52,7 +65,7 @@ transactions into Firefly III, using Enable Banking.
 
 ## Setup a self signed certificate for https
 
-1. Install mkcert:
+1. Install [mkcert](https://github.com/FiloSottile/mkcert):
 
 | Platform | Command                              |
 |---|---------------------------------------------|
@@ -405,16 +418,7 @@ src/persfin/
 
 ## Development
 
-```bash
-# Lint
-uv run ruff check src/
-
-# Type-check
-uv run mypy src/
-
-# Tests
-uv run pytest
-```
+Please see the [Contributor Guide] for details on running development tasks.
 
 ## Firefly III integration
 
@@ -456,7 +460,31 @@ Shutting down the containers:
 docker compose -f docker-compose.yml down
 ```
 
+## Contributing
+
+Contributions are very welcome.
+To learn more, see the [Contributor Guide].
+
+## License
+
+Distributed under the terms of the [MIT license][license],
+_PersFin_ is free and open source software.
+
+## Issues
+
+If you encounter any problems, please [file an issue] along with a detailed description.
+
+## Credits
+
+This project was generated with the [Python uv project template].
+
+[python uv project template]: https://github.com/arnesor/uv-template
+[file an issue]: https://github.com/arnesor/persfin/issues
+<!-- github-only -->
+
+[license]: https://github.com/arnesor/persfin/blob/main/LICENSE
+[contributor guide]: https://github.com/arnesor/persfin/blob/main/CONTRIBUTING.md
+
 [Enable Banking]: https://www.enablebanking.com
 [Firefly III]: https://www.firefly-iii.org/
-[mkcert]: https://github.com/FiloSottile/mkcert
 [uv]: https://docs.astral.sh/uv/
