@@ -122,6 +122,7 @@ ignore = [
     "FBT002", # Allow boolean default positional arguments in a function.
     "E402",   # Supress module-import-not-at-top-of-file, needed in jupyter notebooks.
     "E501",   # Supress line-too-long warnings: trust ruff's judgement on this one.
+    "S101",   # Asserts in src only narrow types for mypy.
     "PLR2004", # Allow to compare with unnamed numerical constants.
 
     # Disable rules conflicting with ruff as a formatter,

@@ -18,6 +18,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from persfin import __version__
 from persfin.api.accounts import router as accounts_router
 from persfin.api.auth import router as auth_router
 from persfin.api.banks import router as banks_router
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="persfin",
     description="Personal finance - Enable Banking integration",
-    version="0.1.0",
+    version=__version__,
 )
 
 
@@ -62,7 +63,8 @@ def main() -> None:
     """Run the server."""
     import uvicorn
 
-    uvicorn.run("persfin.main:app", host="0.0.0.0", port=8000, reload=True)
+    # Deliberately reachable from other machines on the network.
+    uvicorn.run("persfin.main:app", host="0.0.0.0", port=8000, reload=True)  # noqa: S104
 
 
 if __name__ == "__main__":
