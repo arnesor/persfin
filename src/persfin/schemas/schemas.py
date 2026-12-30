@@ -26,28 +26,16 @@ class AspspsResponse(BaseModel):
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
 
-class AuthRequest(BaseModel):
-    """Request body for POST /connect."""
-
-    aspsp_name: str
-    aspsp_country: str
-
-
-class AuthStartResponse(BaseModel):
-    """Response body for a successful auth start."""
-
-    url: str
-
-
 class AuthStartResult(BaseModel):
     """Internal result of ``start_auth``.
 
-    Carries the bank redirect URL and the exact consent expiry that was
-    sent to Enable Banking, so callers can store it precisely.
+    Carries the bank redirect URL, and the consent expiry and state that were
+    sent to Enable Banking. The bank redirects back with the same state.
     """
 
     url: str
     valid_until: datetime
+    state: str
 
 
 # ── Account ───────────────────────────────────────────────────────────────────
@@ -132,10 +120,6 @@ class BankSession(BaseModel):
     def is_valid(self) -> bool:
         """Return True if this session has not expired yet."""
         return datetime.now(UTC) < self.valid_until
-
-    def to_session_response(self) -> SessionResponse:
-        """Convert to a plain SessionResponse for use in the app."""
-        return SessionResponse(session_id=self.session_id, accounts=self.accounts)
 
 
 # ── Balances ──────────────────────────────────────────────────────────────────

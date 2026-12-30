@@ -1,9 +1,8 @@
 """Unit tests for CLI helper functions in persfin.cli.
 
 Only pure helper functions that do not require a live server, browser, or
-interactive terminal are tested here.  Functions that orchestrate threads and
-user input (_start_server_thread, _wait_for_new_session, main, …) are
-integration concerns and are not covered at unit-test level.
+interactive terminal are tested here.  The bank login is covered by
+test_callback.py and test_cli_selection.py.
 """
 
 import csv
@@ -46,7 +45,7 @@ from persfin.services.pocketsmith import (
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture()
+@pytest.fixture
 def bank_session(fake_account: AccountRef) -> BankSession:
     """A valid (non-expired) BankSession for testing."""
     return BankSession(
@@ -58,7 +57,7 @@ def bank_session(fake_account: AccountRef) -> BankSession:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def expired_bank_session(fake_account: AccountRef) -> BankSession:
     """An expired BankSession for testing."""
     return BankSession(
@@ -70,7 +69,7 @@ def expired_bank_session(fake_account: AccountRef) -> BankSession:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def cache_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect cache constants to a temporary directory and return the file path."""
     monkeypatch.setattr("persfin.cli._CACHE_DIR", tmp_path)

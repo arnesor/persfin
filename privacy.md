@@ -6,7 +6,8 @@ permalink: /privacy
 
 # Privacy Policy
 
-This application is used to import personal banking transactions into Firefly III.
+This application is used to import personal banking transactions from Enable Banking and,
+if the user enables it, upload them to PocketSmith.
 
 ## Data collected
 
@@ -19,12 +20,15 @@ This application is used to import personal banking transactions into Firefly II
 
 ## Storage
 
-- Data is stored locally and not shared with third parties.
+- Data is stored locally and shared only with the third parties below.
 
 ## Third parties
 
 - Enable Banking API is used to access bank data.
+- PocketSmith receives transaction data only if the user enables synchronization.
+- An alert service (ntfy) and a monitoring service receive status messages without account details,
+  if the user configures them.
 
 ## Contact
 
-- <arnesorli@kongsberg.frisurf.no>
+- <arne.sorli@kongsberg.frisurf.no>

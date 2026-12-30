@@ -1,13 +1,13 @@
 """Interactive CLI for persfin.
 
 Usage:
-    uv run persfin-cli
+    uv run persfin
 
 Flow (first run):
     1. Fetches the list of Norwegian banks from Enable Banking.
     2. Prompts the user to pick one or more banks.
     3. For each bank: opens the OAuth login URL in the browser and waits for
-       the /callback redirect via a local FastAPI server.
+       the /callback redirect on a temporary local HTTPS listener.
     4. Prompts for accounts and stores selections in
        ~/.persfin/config_<app_id>.json.
     5. Saves sessions to ~/.persfin/session_cache_<app_id>.json.
@@ -19,7 +19,6 @@ Subsequent runs:
     - Processes only configured accounts.
 """
 
-import asyncio
 import csv
 import json
 import os
@@ -27,7 +26,6 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import webbrowser
 from collections.abc import Callable, Iterator, Sequence
@@ -42,8 +40,8 @@ from typing import Annotated, Any, NamedTuple
 import httpx
 import polars as pl
 import typer
-import uvicorn
 
+from persfin.core.callback import callback_listener
 from persfin.core.cli_config import (
     CliConfig,
     PocketSmithMapping,
@@ -54,8 +52,6 @@ from persfin.core.cli_config import (
     save_cli_config,
 )
 from persfin.core.run_lock import RunInProgressError, exclusive_run
-from persfin.core.session_store import get_store
-from persfin.main import app
 from persfin.schemas.schemas import (
     AccountRef,
     BankSession,
@@ -64,6 +60,7 @@ from persfin.schemas.schemas import (
     TransactionsResponse,
 )
 from persfin.services.enablebanking import (
+    create_session,
     get_aspsps,
     get_balances,
     get_transactions,
@@ -292,55 +289,6 @@ def _match_configured_account(
     return None
 
 
-def _start_server_thread() -> None:
-    """Run uvicorn in a daemon thread so it stops when the process exits."""
-    # WinError 10054: ProactorEventLoop (Windows default) doesn't handle remote
-    # connection resets gracefully. Switching to SelectorEventLoop silences the
-    # spurious "Exception in callback _ProactorBasePipeTransport" tracebacks.
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    certdir = Path(__file__).parent.parent.parent / "firefly" / "certs"
-    certfile = certdir / "localhost+2.pem"
-    keyfile = certdir / "localhost+2-key.pem"
-    if not (certfile.exists() and keyfile.exists()):
-        raise SystemExit(
-            f"Missing HTTPS certificate files in {certdir}. See the README for setup."
-        )
-    config = uvicorn.Config(
-        app,
-        host="127.0.0.1",
-        port=8000,
-        log_level="warning",
-        ssl_certfile=certfile,
-        ssl_keyfile=keyfile,
-    )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    # Wait until the server is ready before continuing
-    for _ in range(20):
-        time.sleep(0.25)
-        if server.started:
-            break
-
-
-def _wait_for_new_session(known_ids: set[str], timeout: int = 600) -> str:
-    """Block until a session ID not in *known_ids* appears in the store.
-
-    Returns the new session ID once the bank callback has been processed.
-    Uses ``get_store()`` so it reads from the same store that the running
-    FastAPI server writes to.
-    """
-    store = get_store()
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        new = store.ids() - known_ids
-        if new:
-            return next(iter(new))
-        time.sleep(0.5)
-    raise SystemExit("Timed out waiting for bank callback. Please try again.")
-
-
 def _invalidate_session(session_id: str) -> None:
     """Remove a session from the cache file if it becomes invalid (e.g. 401 Unauthorized)."""
     try:
@@ -485,7 +433,7 @@ def _resolve_pocketsmith_mappings(
         )
         raise ValueError(
             "Each PocketSmith destination can receive transactions from only one "
-            f"source IBAN ({details}). Run `persfin-cli config clear pocketsmith` "
+            f"source IBAN ({details}). Run `persfin config clear pocketsmith` "
             "to select distinct destinations."
         )
     for destination_id in sorted(set(resolved.values())):
@@ -500,7 +448,7 @@ def _resolve_pocketsmith_mappings(
                 )
                 raise ValueError(
                     f"PocketSmith destination {destination_id} for {source_list} no "
-                    "longer exists. Run `persfin-cli config clear pocketsmith` to "
+                    "longer exists. Run `persfin config clear pocketsmith` to "
                     "select destinations again."
                 ) from exc
             raise
@@ -827,7 +775,7 @@ def _export_transactions_to_csv(
                     if exc.response.status_code == 404:
                         raise ValueError(
                             f"PocketSmith destination {destination_id} for {iban} "
-                            "no longer exists. Run `persfin-cli config clear "
+                            "no longer exists. Run `persfin config clear "
                             "pocketsmith` to select destinations again."
                         ) from exc
                     raise
@@ -966,7 +914,6 @@ def _pocketsmith_http_client() -> httpx.Client:
 
 def _authenticate(banks: list[BankToAuth], cache: dict[str, BankSession]) -> None:
     """Log in to each bank in the browser and save the new sessions."""
-    store = get_store()
     limits = {
         _cache_key(bank.aspsp_name, bank.aspsp_country): bank.maximum_consent_validity
         for bank in banks
@@ -978,41 +925,40 @@ def _authenticate(banks: list[BankToAuth], cache: dict[str, BankSession]) -> Non
             key = _cache_key(aspsp.name, aspsp.country)
             if key in limits:
                 limits[key] = aspsp.maximum_consent_validity
-    _start_server_thread()
+    with callback_listener() as listener:
+        for bank in banks:
+            key = _cache_key(bank.aspsp_name, bank.aspsp_country)
+            auth_result = start_auth(
+                aspsp_name=bank.aspsp_name,
+                aspsp_country=bank.aspsp_country,
+                maximum_consent_validity=limits.get(key),
+            )
+            listener.expect(auth_result.state)
 
-    for bank in banks:
-        known_ids = store.ids()
-        key = _cache_key(bank.aspsp_name, bank.aspsp_country)
-        auth_result = start_auth(
-            aspsp_name=bank.aspsp_name,
-            aspsp_country=bank.aspsp_country,
-            maximum_consent_validity=limits.get(key),
-        )
+            print(f"\nOpening browser for {bank.aspsp_name}...")
+            print(f"  URL: {auth_result.url}")
+            if bank.aspsp_name == "Mock ASPSP":
+                print(
+                    "  (Mock ASPSP: make sure you are signed in at enablebanking.com)"
+                )
+            print("  Waiting up to 10 minutes for you to complete the login...")
+            webbrowser.open(auth_result.url)
 
-        print(f"\nOpening browser for {bank.aspsp_name}...")
-        print(f"  URL: {auth_result.url}")
-        if bank.aspsp_name == "Mock ASPSP":
-            print("  (Mock ASPSP: make sure you are signed in at enablebanking.com)")
-        print("  Waiting up to 10 minutes for you to complete the login...")
-        webbrowser.open(auth_result.url)
+            new_session = create_session(code=listener.wait_for_code(timeout=600))
 
-        new_session_id = _wait_for_new_session(known_ids, timeout=600)
-        new_session = store.get(new_session_id)
-        assert new_session is not None
-
-        cache[key] = BankSession(
-            aspsp_name=bank.aspsp_name,
-            aspsp_country=bank.aspsp_country,
-            session_id=new_session.session_id,
-            accounts=new_session.accounts,
-            valid_until=auth_result.valid_until,
-        )
-        print(
-            f"  ✓ Authenticated with {bank.aspsp_name}"
-            f" (session valid until {auth_result.valid_until.date()})"
-        )
-
-    _save_session_cache(cache)
+            cache[key] = BankSession(
+                aspsp_name=bank.aspsp_name,
+                aspsp_country=bank.aspsp_country,
+                session_id=new_session.session_id,
+                accounts=new_session.accounts,
+                valid_until=auth_result.valid_until,
+            )
+            print(
+                f"  ✓ Authenticated with {bank.aspsp_name}"
+                f" (session valid until {auth_result.valid_until.date()})"
+            )
+            # Save now, so a problem with the next bank does not lose this login.
+            _save_session_cache(cache)
 
 
 def run_cli(
@@ -1022,7 +968,6 @@ def run_cli(
 ) -> None:
     """Run the CLI."""
     parsed_date = _validate_from_date(from_date)
-    store = get_store()
     try:
         config = load_cli_config(_CONFIG_FILE)
     except ValueError as exc:
@@ -1044,9 +989,7 @@ def run_cli(
     for bank in desired_banks:
         key = _cache_key(bank.aspsp_name, bank.aspsp_country)
         cached = all_cached.get(key)
-        if cached is not None and cached.is_valid():
-            store.put(cached.to_session_response())
-        else:
+        if cached is None or not cached.is_valid():
             banks_to_auth.append(bank)
 
     if banks_to_auth:
@@ -1206,7 +1149,7 @@ def login(
         except ValueError as exc:
             raise typer.BadParameter(str(exc), param_hint="config") from exc
         if not config.enable_banking.banks:
-            print("No bank is configured. Run persfin-cli first.")
+            print("No bank is configured. Run persfin first.")
             raise typer.Exit(code=1)
         _authenticate(
             [
@@ -1220,7 +1163,7 @@ def login(
         print("SYNC_HOST is not set, so the session was not copied anywhere.")
         raise typer.Exit(code=1 if push_only else 0)
     if not _push_session_cache(host):
-        print("Copying failed. Try again with: persfin-cli login --push-only")
+        print("Copying failed. Try again with: persfin login --push-only")
         raise typer.Exit(code=1)
     print(f"Session copied to {host}.")
 

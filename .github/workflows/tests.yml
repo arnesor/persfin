@@ -67,7 +67,7 @@ jobs:
           - { python: "3.13", os: "ubuntu-latest" }
           - { python: "3.14", os: "ubuntu-latest" }
           - { python: "3.13", os: "windows-latest" }
-          - { python: "3.13", os: "macos-latest" }
+#          - { python: "3.13", os: "macos-latest" }  # Disabled due to GH Actions macOS runner issues with uv and coverage
 
     steps:
       - name: Check out the repository

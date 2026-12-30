@@ -142,7 +142,7 @@ class Harness:
 _NOW = datetime.now(UTC)
 
 
-@pytest.fixture()
+@pytest.fixture
 def harness(tmp_path: Path) -> Harness:
     return Harness(tmp_path)
 
@@ -180,7 +180,7 @@ def test_ended_session_alerts_immediately(harness: Harness, error: Exception) ->
 
     assert run_sync(harness.job()) == 1
 
-    assert "persfin-cli login" in harness.alerts[0][1]
+    assert "persfin login" in harness.alerts[0][1]
     assert harness.health_signals == 0
 
 

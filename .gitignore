@@ -177,6 +177,7 @@ __marimo__/
 *.orig
 
 # Real secret files – never commit
+# Firefly was removed, but older clones may still hold its secrets.
 firefly/.env
 firefly/.importer.env
 firefly/.db.env
