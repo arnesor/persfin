@@ -17,7 +17,7 @@ from persfin.schemas.schemas import AccountIdentification, AccountRef
 # ── Reusable model fixtures ───────────────────────────────────────────────────
 
 
-@pytest.fixture()
+@pytest.fixture
 def fake_account() -> AccountRef:
     """A minimal AccountRef with a known UID and IBAN."""
     return AccountRef(

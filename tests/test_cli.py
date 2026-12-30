@@ -45,7 +45,7 @@ from persfin.services.pocketsmith import (
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture()
+@pytest.fixture
 def bank_session(fake_account: AccountRef) -> BankSession:
     """A valid (non-expired) BankSession for testing."""
     return BankSession(
@@ -57,7 +57,7 @@ def bank_session(fake_account: AccountRef) -> BankSession:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def expired_bank_session(fake_account: AccountRef) -> BankSession:
     """An expired BankSession for testing."""
     return BankSession(
@@ -69,7 +69,7 @@ def expired_bank_session(fake_account: AccountRef) -> BankSession:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def cache_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect cache constants to a temporary directory and return the file path."""
     monkeypatch.setattr("persfin.cli._CACHE_DIR", tmp_path)

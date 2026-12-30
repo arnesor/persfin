@@ -49,14 +49,14 @@ def cert_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return directory
 
 
-@pytest.fixture()
+@pytest.fixture
 def listener(cert_dir: Path) -> Iterator[CallbackListener]:
     # Port 0 lets the system choose a free port.
     with callback_listener(cert_dir, port=0) as active:
         yield active
 
 
-@pytest.fixture()
+@pytest.fixture
 def browser(cert_dir: Path, listener: CallbackListener) -> Iterator[httpx.Client]:
     tls = ssl.create_default_context(cafile=str(cert_dir / "localhost.pem"))
     with httpx.Client(

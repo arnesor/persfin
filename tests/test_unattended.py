@@ -142,7 +142,7 @@ class Harness:
 _NOW = datetime.now(UTC)
 
 
-@pytest.fixture()
+@pytest.fixture
 def harness(tmp_path: Path) -> Harness:
     return Harness(tmp_path)
 
