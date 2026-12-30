@@ -23,7 +23,6 @@ Changelog = "https://github.com/arnesor/persfin/releases"
 
 [project.scripts]
 persfin = "persfin.cli:main"
-persfin-cli = "persfin.cli:main"
 
 [dependency-groups]
 lint = [

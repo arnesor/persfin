@@ -253,7 +253,7 @@ def _sync_accounts(
 def _targets(job: SyncJob) -> list[tuple[AccountRef, int]]:
     """Return the accounts to sync with their PocketSmith destination."""
     if not job.config.enable_banking.banks:
-        raise SyncProblem("No bank is configured. Run persfin-cli on your PC first.")
+        raise SyncProblem("No bank is configured. Run persfin on your PC first.")
     targets: list[tuple[AccountRef, int]] = []
     for bank in job.config.enable_banking.banks:
         session = job.sessions.get(f"{bank.aspsp_name}|{bank.aspsp_country}")
@@ -279,7 +279,7 @@ def _targets(job: SyncJob) -> list[tuple[AccountRef, int]]:
     return targets
 
 
-_LOGIN_NEEDED = "The bank session has ended. Run 'persfin-cli login' on your PC."
+_LOGIN_NEEDED = "The bank session has ended. Run 'persfin login' on your PC."
 
 
 def _as_problem(exc: Exception) -> SyncProblem:
@@ -351,7 +351,7 @@ def _warn_about_expiry(job: SyncJob, state: SyncState) -> None:
             job,
             "persfin: bank login needed soon",
             f"The bank session ends {session.valid_until.date()}. "
-            "Run 'persfin-cli login' on your PC.",
+            "Run 'persfin login' on your PC.",
         ):
             warnings[warning_key] = threshold
     state.expiry_warnings = warnings
@@ -371,7 +371,7 @@ def _report_skipped(
         job,
         "persfin: transactions skipped",
         f"{len(new)} booked transaction(s) could not be uploaded. "
-        "See 'persfin-cli log' on the Pi.",
+        "See 'persfin log' on the Pi.",
     ):
         keys -= new
     state.reported_skips.update(dict.fromkeys(keys, today))

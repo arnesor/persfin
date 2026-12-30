@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     redirect_url: str = "https://localhost:8000/callback"
     api_origin: str = "https://api.enablebanking.com"
 
-    # PocketSmith is optional and only required by ``persfin-cli --pocketsmith``.
+    # PocketSmith is optional and only required by ``persfin --pocketsmith``.
     pocketsmith_developer_key: SecretStr | None = None
     pocketsmith_cutover_date: date | None = None
     pocketsmith_api_origin: str = "https://api.pocketsmith.com/v2"

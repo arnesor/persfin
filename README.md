@@ -134,7 +134,7 @@ source ~/.bashrc
 ### Run
 
 ```bash
-uv run persfin-cli
+uv run persfin
 ```
 
 ### PocketSmith synchronization
@@ -157,7 +157,7 @@ Pending transactions are not uploaded, and ordinary CLI runs remain CSV-only.
 4. Run:
 
 ```bash
-uv run persfin-cli --pocketsmith
+uv run persfin --pocketsmith
 ```
 
 You can restrict a run further with `--from-date YYYY-MM-DD`.
@@ -168,7 +168,7 @@ so retries skip transactions already created, including after a partially failed
 Example:
 
 ```bash
-uv run persfin-cli -fd 2026-09-04 --pocketsmith --debug
+uv run persfin -fd 2026-09-04 --pocketsmith --debug
 ```
 
 Transactions are matched by Enable Banking's `entry_reference`,
@@ -177,8 +177,8 @@ Older persfin versions stored `transaction_id`, which may change.
 Convert those memos once, while the bank session they were created with is still active:
 
 ```bash
-uv run persfin-cli migrate-memos -fd 2026-10-01          # dry run
-uv run persfin-cli migrate-memos -fd 2026-10-01 --apply
+uv run persfin migrate-memos -fd 2026-10-01          # dry run
+uv run persfin migrate-memos -fd 2026-10-01 --apply
 ```
 
 Memos are changed only when the match is certain.
@@ -192,8 +192,8 @@ To improve transactions uploaded by older versions
 (merchants you renamed and notes you wrote are kept):
 
 ```bash
-uv run persfin-cli update-merchants -fd 2026-10-01            # dry run
-uv run persfin-cli update-merchants -fd 2026-10-01 --apply
+uv run persfin update-merchants -fd 2026-10-01            # dry run
+uv run persfin update-merchants -fd 2026-10-01 --apply
 ```
 
 ### Stored CLI configuration
@@ -202,15 +202,15 @@ Bank, account, and PocketSmith selections are stored in `~/.persfin/config_<APP_
 Enable Banking authorization sessions remain separate in `~/.persfin/session_cache_<APP_ID>.json`.
 
 ```bash
-uv run persfin-cli config list
-uv run persfin-cli config list enablebanking
-uv run persfin-cli config list pocketsmith
-uv run persfin-cli config list sessions
+uv run persfin config list
+uv run persfin config list enablebanking
+uv run persfin config list pocketsmith
+uv run persfin config list sessions
 
-uv run persfin-cli config clear enablebanking
-uv run persfin-cli config clear pocketsmith
-uv run persfin-cli config clear sessions
-uv run persfin-cli config clear all
+uv run persfin config clear enablebanking
+uv run persfin config clear pocketsmith
+uv run persfin config clear sessions
+uv run persfin config clear all
 ```
 
 Clearing `enablebanking` retains valid authentication sessions
@@ -222,7 +222,7 @@ Configuration and cache files use owner-only permissions on POSIX systems.
 
 ### Daily sync on a Raspberry Pi
 
-`persfin-cli sync` uploads to PocketSmith without prompts, a browser, or CSV files.
+`persfin sync` uploads to PocketSmith without prompts, a browser, or CSV files.
 It covers the last 14 days, and further back after missed days.
 The timer runs it at 07:00 and again at 13:00, which does nothing if the first run worked.
 
@@ -253,7 +253,7 @@ and optionally a [Healthchecks.io](https://healthchecks.io) check with a period 
    ```bash
    scp .env <app id>.pem persfin@<pi address>:persfin/
    scp ~/.persfin/config_<app id>.json persfin@<pi address>:.persfin/
-   uv run persfin-cli login --push-only
+   uv run persfin login --push-only
    ```
 
 3. On the Pi, as `persfin` (`ssh persfin@<pi address>`), protect the files, set `NTFY_URL`,
@@ -261,7 +261,7 @@ and optionally a [Healthchecks.io](https://healthchecks.io) check with a period 
 
    ```bash
    chmod 600 ~/persfin/.env ~/persfin/*.pem ~/.persfin/*.json
-   cd ~/persfin && .venv/bin/persfin-cli sync --dry-run
+   cd ~/persfin && .venv/bin/persfin sync --dry-run
    ```
 
 4. When the counts look right, start the timer from your own user on the Pi:
@@ -273,10 +273,10 @@ and optionally a [Healthchecks.io](https://healthchecks.io) check with a period 
 Everyday commands:
 
 ```bash
-uv run persfin-cli login                 # on the PC: renew the bank login
-uv run persfin-cli login --push-only     # on the PC: copy the session again
-.venv/bin/persfin-cli log --days 7       # on the Pi: read the detailed log
-.venv/bin/persfin-cli sync --force       # on the Pi: sync again today
+uv run persfin login                 # on the PC: renew the bank login
+uv run persfin login --push-only     # on the PC: copy the session again
+.venv/bin/persfin log --days 7       # on the Pi: read the detailed log
+.venv/bin/persfin sync --force       # on the Pi: sync again today
 deploy/update.sh                         # on the Pi: review and install updates
 ```
 
@@ -296,8 +296,8 @@ Use `--debug` to write complete API transaction records in addition to the norma
 exports:
 
 ```bash
-uv run persfin-cli --debug
-uv run persfin-cli --pocketsmith --debug
+uv run persfin --debug
+uv run persfin --pocketsmith --debug
 ```
 
 Enable Banking records are written once per source account as `data/<account>_debug.csv`.

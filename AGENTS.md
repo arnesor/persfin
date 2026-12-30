@@ -3,8 +3,7 @@
 ## Commands
 
 - Use Python 3.13+ and `uv`; install the locked environment with `uv sync`.
-- Run the interactive bank-import CLI with `uv run persfin-cli [--from-date YYYY-MM-DD]`;
-  `persfin` is the same command.
+- Run the interactive bank-import CLI with `uv run persfin [--from-date YYYY-MM-DD]`.
 - Verify changes with the same checks as CI: `uv run pre-commit run --all-files`
   (ruff, rumdl and file checks; fixes files in place),
   `uv run mypy src tests` (strict), `uv run deptry .`, and `uv run pytest`.
@@ -30,7 +29,7 @@
   and must never log or show the authorisation code.
 - The CLI persists session tokens in `~/.persfin/session_cache_<APP_ID>.json`
   and writes CSV exports to `data/`.
-- `persfin-cli sync` (`unattended.py`) is the scheduled run: it must never prompt or open a browser,
+- `persfin sync` (`unattended.py`) is the scheduled run: it must never prompt or open a browser,
   and alerts must not contain account details.
   Its systemd units and scripts are in `deploy/`.
 

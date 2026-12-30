@@ -53,7 +53,7 @@ class PossibleDuplicatesError(ValueError):
         super().__init__(
             f"Nothing was uploaded: {count} transaction(s) have the same date and "
             "amount as persfin records whose bank IDs no longer match. Run "
-            "`persfin-cli migrate-memos` or use a later --from-date."
+            "`persfin migrate-memos` or use a later --from-date."
         )
         self.count = count
 

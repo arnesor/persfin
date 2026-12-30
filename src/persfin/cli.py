@@ -1,7 +1,7 @@
 """Interactive CLI for persfin.
 
 Usage:
-    uv run persfin-cli
+    uv run persfin
 
 Flow (first run):
     1. Fetches the list of Norwegian banks from Enable Banking.
@@ -433,7 +433,7 @@ def _resolve_pocketsmith_mappings(
         )
         raise ValueError(
             "Each PocketSmith destination can receive transactions from only one "
-            f"source IBAN ({details}). Run `persfin-cli config clear pocketsmith` "
+            f"source IBAN ({details}). Run `persfin config clear pocketsmith` "
             "to select distinct destinations."
         )
     for destination_id in sorted(set(resolved.values())):
@@ -448,7 +448,7 @@ def _resolve_pocketsmith_mappings(
                 )
                 raise ValueError(
                     f"PocketSmith destination {destination_id} for {source_list} no "
-                    "longer exists. Run `persfin-cli config clear pocketsmith` to "
+                    "longer exists. Run `persfin config clear pocketsmith` to "
                     "select destinations again."
                 ) from exc
             raise
@@ -775,7 +775,7 @@ def _export_transactions_to_csv(
                     if exc.response.status_code == 404:
                         raise ValueError(
                             f"PocketSmith destination {destination_id} for {iban} "
-                            "no longer exists. Run `persfin-cli config clear "
+                            "no longer exists. Run `persfin config clear "
                             "pocketsmith` to select destinations again."
                         ) from exc
                     raise
@@ -1149,7 +1149,7 @@ def login(
         except ValueError as exc:
             raise typer.BadParameter(str(exc), param_hint="config") from exc
         if not config.enable_banking.banks:
-            print("No bank is configured. Run persfin-cli first.")
+            print("No bank is configured. Run persfin first.")
             raise typer.Exit(code=1)
         _authenticate(
             [
@@ -1163,7 +1163,7 @@ def login(
         print("SYNC_HOST is not set, so the session was not copied anywhere.")
         raise typer.Exit(code=1 if push_only else 0)
     if not _push_session_cache(host):
-        print("Copying failed. Try again with: persfin-cli login --push-only")
+        print("Copying failed. Try again with: persfin login --push-only")
         raise typer.Exit(code=1)
     print(f"Session copied to {host}.")
 
