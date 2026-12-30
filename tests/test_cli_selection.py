@@ -9,6 +9,7 @@ from persfin.cli import (
     _configured_sessions,
     _prompt_account_multi_selection,
     _resolve_pocketsmith_mappings,
+    _save_session_cache,
     run_cli,
 )
 from persfin.core.cli_config import (
@@ -19,7 +20,6 @@ from persfin.core.cli_config import (
     load_cli_config,
     save_cli_config,
 )
-from persfin.core.session_store import SessionStore
 from persfin.schemas.schemas import (
     AccountIdentification,
     AccountRef,
@@ -198,17 +198,18 @@ def test_rejects_destination_shared_by_multiple_source_ibans(
         _resolve_pocketsmith_mappings(config, sessions, mocker.Mock())
 
 
-def test_missing_session_reauthenticates_configured_bank(
-    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
-) -> None:
-    account = _account("one", "NO11111111111", "Daily")
+def _use_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, banks: dict[str, AccountRef]
+) -> Path:
+    """Store a configuration with one account per bank; return the cache path."""
     config = CliConfig()
     config.enable_banking.banks = [
         SelectedBank(
-            aspsp_name="TestBank",
+            aspsp_name=name,
             aspsp_country="NO",
             accounts=[SelectedAccount.from_account(account)],
         )
+        for name, account in banks.items()
     ]
     config_path = tmp_path / "config.json"
     cache_path = tmp_path / "sessions.json"
@@ -216,36 +217,93 @@ def test_missing_session_reauthenticates_configured_bank(
     monkeypatch.setattr("persfin.cli._CONFIG_FILE", config_path)
     monkeypatch.setattr("persfin.cli._CACHE_FILE", cache_path)
     monkeypatch.setattr("persfin.cli._CACHE_DIR", tmp_path)
-    store = SessionStore()
-    monkeypatch.setattr("persfin.cli.get_store", lambda: store)
-    mocker.patch("persfin.cli._start_server_thread")
+    return cache_path
+
+
+def test_missing_sessions_reauthenticate_each_configured_bank(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    banks = {
+        "BankOne": _account("one", "NO11111111111", "Daily"),
+        "BankTwo": _account("two", "NO22222222222", "Savings"),
+    }
+    cache_path = _use_config(monkeypatch, tmp_path, banks)
     mocker.patch(
         "persfin.cli.get_aspsps",
         return_value=AspspsResponse(
             aspsps=[
-                Aspsp(name="TestBank", country="NO", maximum_consent_validity=15552000)
+                Aspsp(name=name, country="NO", maximum_consent_validity=15552000)
+                for name in banks
             ]
         ),
     )
     start_auth = mocker.patch(
         "persfin.cli.start_auth",
-        return_value=AuthStartResult(
-            url="https://bank.test/auth",
+        side_effect=lambda aspsp_name, **_: AuthStartResult(
+            url=f"https://bank.test/{aspsp_name}",
             valid_until=datetime.now(UTC) + timedelta(days=90),
+            state=f"state-{aspsp_name}",
         ),
     )
-    mocker.patch("persfin.cli.webbrowser.open")
-
-    def finish_auth(known_ids: set[str], timeout: int) -> str:
-        store.put(SessionResponse(session_id="new-session", accounts=[account]))
-        return "new-session"
-
-    mocker.patch("persfin.cli._wait_for_new_session", side_effect=finish_auth)
+    listener = mocker.patch(
+        "persfin.cli.callback_listener"
+    ).return_value.__enter__.return_value
+    listener.wait_for_code.side_effect = ["code-one", "code-two"]
+    create_session = mocker.patch(
+        "persfin.cli.create_session",
+        side_effect=[
+            SessionResponse(session_id=f"session-{name}", accounts=[account])
+            for name, account in banks.items()
+        ],
+    )
+    open_browser = mocker.patch("persfin.cli.webbrowser.open")
     export = mocker.patch("persfin.cli._export_transactions_to_csv")
 
     run_cli()
 
-    start_auth.assert_called_once()
-    assert start_auth.call_args.kwargs["maximum_consent_validity"] == 15552000
+    assert [
+        call.kwargs["maximum_consent_validity"] for call in start_auth.call_args_list
+    ] == [15552000, 15552000]
+    assert [call.args[0] for call in listener.expect.call_args_list] == [
+        "state-BankOne",
+        "state-BankTwo",
+    ]
+    assert [call.kwargs["code"] for call in create_session.call_args_list] == [
+        "code-one",
+        "code-two",
+    ]
+    assert open_browser.call_count == 2
     assert cache_path.exists()
-    assert export.call_args.args[0][0].accounts == [account]
+    sessions = export.call_args.args[0]
+    assert [session.session_id for session in sessions] == [
+        "session-BankOne",
+        "session-BankTwo",
+    ]
+    assert [session.accounts for session in sessions] == [
+        [account] for account in banks.values()
+    ]
+
+
+def test_valid_cached_session_never_opens_the_listener(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    account = _account("one", "NO11111111111", "Daily")
+    _use_config(monkeypatch, tmp_path, {"TestBank": account})
+    _save_session_cache(
+        {
+            "TestBank|NO": BankSession(
+                aspsp_name="TestBank",
+                aspsp_country="NO",
+                session_id="cached",
+                accounts=[account],
+                valid_until=datetime.now(UTC) + timedelta(days=1),
+            )
+        }
+    )
+    callback_listener = mocker.patch("persfin.cli.callback_listener")
+    export = mocker.patch("persfin.cli._export_transactions_to_csv")
+
+    run_cli()
+
+    callback_listener.assert_not_called()
+    assert export.call_args.args[0][0].session_id == "cached"

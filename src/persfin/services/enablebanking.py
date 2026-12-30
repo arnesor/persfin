@@ -61,8 +61,8 @@ def start_auth(
 
     Requests the longest consent the bank allows, from its
     ``maximum_consent_validity`` (if known). Returns the redirect URL together
-    with the exact ``valid_until`` datetime that was sent, so callers can store
-    it precisely rather than recomputing it independently.
+    with the exact ``valid_until`` datetime and ``state`` that were sent, so
+    callers can store the expiry precisely and recognise the redirect back.
 
     Args:
         aspsp_name: ASPSP name as returned by ``GET /aspsps``.
@@ -71,8 +71,8 @@ def start_auth(
             reported by the ASPSP, or ``None`` to default to 90 days.
 
     Returns:
-        An :class:`AuthStartResult` with the bank redirect URL and the
-        exact ``valid_until`` datetime used in the consent request.
+        An :class:`AuthStartResult` with the bank redirect URL, and the
+        ``valid_until`` datetime and ``state`` used in the consent request.
     """
     s = get_settings()
     if maximum_consent_validity is not None:
@@ -81,10 +81,11 @@ def start_auth(
     else:
         delta = timedelta(days=90)
     valid_until = datetime.now(UTC) + delta
+    state = str(uuid.uuid4())
     body = {
         "access": {"valid_until": valid_until.isoformat()},
         "aspsp": {"name": aspsp_name, "country": aspsp_country},
-        "state": str(uuid.uuid4()),
+        "state": state,
         "redirect_url": s.redirect_url,
         "psu_type": "personal",
     }
@@ -95,7 +96,9 @@ def start_auth(
             headers=_auth_headers(),
         )
         response.raise_for_status()
-        return AuthStartResult(url=response.json()["url"], valid_until=valid_until)
+        return AuthStartResult(
+            url=response.json()["url"], valid_until=valid_until, state=state
+        )
 
 
 def create_session(code: str) -> SessionResponse:

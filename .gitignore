@@ -177,9 +177,6 @@ __marimo__/
 *.orig
 
 # Real secret files – never commit
-firefly/.env
-firefly/.importer.env
-firefly/.db.env
 *.pem
 
 # Data

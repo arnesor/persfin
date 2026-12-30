@@ -1,9 +1,8 @@
 """Unit tests for CLI helper functions in persfin.cli.
 
 Only pure helper functions that do not require a live server, browser, or
-interactive terminal are tested here.  Functions that orchestrate threads and
-user input (_start_server_thread, _wait_for_new_session, main, …) are
-integration concerns and are not covered at unit-test level.
+interactive terminal are tested here.  The bank login is covered by
+test_callback.py and test_cli_selection.py.
 """
 
 import csv

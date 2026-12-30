@@ -6,7 +6,6 @@ from persfin.schemas.schemas import (
     AccountIdentification,
     AccountRef,
     BankSession,
-    SessionResponse,
     Transaction,
 )
 
@@ -89,54 +88,3 @@ class TestBankSessionIsValid:
             valid_until=datetime.now(UTC) - timedelta(microseconds=1),
         )
         assert bs.is_valid() is False
-
-
-# ── BankSession.to_session_response ──────────────────────────────────────────
-
-
-class TestBankSessionToSessionResponse:
-    def test_returns_session_response_instance(self, fake_account: AccountRef) -> None:
-        bs = BankSession(
-            aspsp_name="TestBank",
-            aspsp_country="NO",
-            session_id="session-abc",
-            accounts=[fake_account],
-            valid_until=datetime.now(UTC) + timedelta(days=1),
-        )
-        result = bs.to_session_response()
-        assert isinstance(result, SessionResponse)
-
-    def test_preserves_session_id(self, fake_account: AccountRef) -> None:
-        bs = BankSession(
-            aspsp_name="TestBank",
-            aspsp_country="NO",
-            session_id="session-abc",
-            accounts=[fake_account],
-            valid_until=datetime.now(UTC) + timedelta(days=1),
-        )
-        assert bs.to_session_response().session_id == "session-abc"
-
-    def test_preserves_accounts(self, fake_account: AccountRef) -> None:
-        bs = BankSession(
-            aspsp_name="TestBank",
-            aspsp_country="NO",
-            session_id="s",
-            accounts=[fake_account],
-            valid_until=datetime.now(UTC) + timedelta(days=1),
-        )
-        sr = bs.to_session_response()
-        assert len(sr.accounts) == 1
-        assert sr.accounts[0].uid == fake_account.uid
-
-    def test_does_not_include_aspsp_fields(self, fake_account: AccountRef) -> None:
-        """SessionResponse must not expose aspsp_name / aspsp_country."""
-        bs = BankSession(
-            aspsp_name="SecretBank",
-            aspsp_country="NO",
-            session_id="s",
-            accounts=[fake_account],
-            valid_until=datetime.now(UTC) + timedelta(days=1),
-        )
-        sr = bs.to_session_response()
-        assert not hasattr(sr, "aspsp_name")
-        assert not hasattr(sr, "aspsp_country")

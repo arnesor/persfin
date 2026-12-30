@@ -15,8 +15,8 @@
 
 Personal finance code that fetches European bank transactions via [Enable Banking].
 
-It also includes a [Firefly III] Docker setup and integration
-for importing transactions into Firefly III, using Enable Banking.
+It is a command line program that writes the transactions to CSV files,
+and optionally uploads them to PocketSmith.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ for importing transactions into Firefly III, using Enable Banking.
 - A sandbox or production app registered at [Enable Banking].
 - The private key `.pem` file downloaded when registering the Enable Banking app,
   placed in the project root.
-- A self-signed certificate for https.
+- A locally trusted certificate for https, used only when logging in to a bank.
 
 ## Configure Enable Banking
 
@@ -38,9 +38,7 @@ for importing transactions into Firefly III, using Enable Banking.
   - Select Generate a private RSA key in the browser.
   - Enter an application name.
   - Allowed redirect URLs:
-    - <http://localhost:8000/callback>
     - <https://localhost:8000/callback>
-    - <https://importer.localhost/eb-callback>
   - Download the `.pem` file and store it in the root directory of the repo.
   - The application ID is the first part of the `.pem` file name.
 
@@ -51,7 +49,6 @@ for importing transactions into Firefly III, using Enable Banking.
    - Enter an application name.
    - Allowed redirect URLs:
       - <https://localhost:8000/callback>
-      - <https://importer.localhost/eb-callback>
    - Application description: App for getting personal transactions
    - Email for data protection matters: Your email address
    - Privacy URL: <https://arnesor.github.io/persfin/privacy>
@@ -65,7 +62,11 @@ for importing transactions into Firefly III, using Enable Banking.
         Set usage type to Personal.
       - Click on the Link button.
 
-## Setup a self signed certificate for https
+## Setup a certificate for https
+
+After a bank login, the browser is sent back to `https://localhost:8000/callback`,
+where the CLI listens until the login is finished.
+Downloading transactions and the daily sync on a Raspberry Pi do not need the certificate.
 
 1. Install [mkcert](https://github.com/FiloSottile/mkcert):
 
@@ -81,15 +82,16 @@ And then:
 mkcert -install
 ```
 
-2. Create a self-signed certificate:
-
-Run this from the `firefly/certs/` directory:
+2. Create the certificate:
 
 ```shell
-mkcert localhost importer.localhost firefly.localhost
+mkdir -p ~/.persfin/certs
+cd ~/.persfin/certs
+mkcert -cert-file localhost.pem -key-file localhost-key.pem localhost
 ```
 
-This produces `localhost+2.pem` (certificate) and `localhost+2-key.pem` (private key).
+If you run persfin in WSL2 but log in with a Windows browser,
+run `mkcert` in Windows and copy the two files to `~/.persfin/certs/` in WSL.
 
 ## Quick start – interactive CLI
 
@@ -340,128 +342,29 @@ Waiting for you to complete the bank login in your browser…
    …
 ```
 
-## Running the REST API server
-
-```bash
-uv run uvicorn persfin.main:app --reload
-# or
-uv run persfin
-```
-
-The server starts at **<http://localhost:8000>**.
-Interactive API docs are available at **<http://localhost:8000/docs>**.
-
-## REST API usage flow
-
-### 1. List available Norwegian banks
-
-```bash
-curl http://localhost:8000/banks?country=NO
-```
-
-### 2. Start the bank authorisation
-
-```bash
-curl -s -X POST http://localhost:8000/connect \
-  -H "Content-Type: application/json" \
-  -d '{"aspsp_name": "Sbanken", "aspsp_country": "NO"}' | python -m json.tool
-```
-
-The response contains a `url` – open it in your browser.
-The bank sandbox login credentials are typically `customera / 12345678`.
-
-### 3. Callback (automatic)
-
-After you log in, the bank redirects to `http://localhost:8000/callback?code=…`.
-The app exchanges the code for a session automatically and shows the connected accounts.
-
-### 4. Fetch accounts
-
-```bash
-curl http://localhost:8000/accounts
-```
-
-### 5. Fetch balances
-
-```bash
-curl http://localhost:8000/accounts/<account_uid>/balances
-```
-
-### 6. Fetch transactions
-
-```bash
-# Last 90 days (default)
-curl https://localhost:8000/accounts/<account_uid>/transactions
-
-# From a specific date
-curl "https://localhost:8000/accounts/<account_uid>/transactions?date_from=2024-01-01"
-
-# Next page (pagination)
-curl "https://localhost:8000/accounts/<account_uid>/transactions?continuation_key=<key>"
-```
-
 ## Project structure
 
 ```text
 src/persfin/
-├── main.py                  # slim: app + exception handler + router includes
-├── schemas.py               # all Pydantic models in one file
+├── cli.py                   # commands, bank login and CSV export
+├── unattended.py            # scheduled sync
 ├── core/
-│   ├── config.py            # pydantic-settings (was persfin/config.py)
-│   └── session_store.py     # SessionStore + get_store + StoreDep (was in main.py)
-├── services/
-│   ├── enablebanking.py     # Enable Banking HTTP client
-│   └── pocketsmith.py       # PocketSmith HTTP client and synchronization
-└── api/
-    ├── banks.py             # GET /banks
-    ├── auth.py              # POST /connect, GET /callback
-    └── accounts.py          # GET /accounts + balances + transactions
-
+│   ├── callback.py          # HTTPS listener for the bank login
+│   ├── cli_config.py        # stored bank, account and PocketSmith selections
+│   ├── config.py            # settings from .env
+│   └── run_lock.py          # one PocketSmith run at a time
+├── schemas/
+│   └── schemas.py           # Pydantic models
+└── services/
+    ├── alerts.py            # push alerts and health signal
+    ├── enablebanking.py     # Enable Banking HTTP client
+    ├── merchant.py          # merchant text and notes
+    └── pocketsmith.py       # PocketSmith HTTP client and synchronization
 ```
 
 ## Development
 
 Please see the [Contributor Guide] for details on running development tasks.
-
-## Firefly III integration
-
-Requirement: A working docker installation.
-
-### Configuration
-
-Go to the `firefly` directory and copy all `.example` files to the same filename,
-without the `.example` extension.
-
-Edit the following variables in the files:
-
-`.db.env`: Change the MYSQL_PASSWORD to your own password.
-
-`.env`: Change the DB_PASSWORD to the same as the MYSQL_PASSWORD.
-
-`.importer.env`: Set FIREFLY_III_ACCESS_TOKEN to the personal access token generated by following
-[this description](https://docs.firefly-iii.org/how-to/firefly-iii/features/api/).
-
-Start the containers, in the firefly directory:
-
-```shell
-docker compose -f docker-compose.yml up -d --pull=always
-```
-
-Open the Firefly III web interface at <https://firefly.localhost/>
-
-Open the Data Importer web interface at <https://importer.localhost/>
-
-Showing logs:
-
-```shell
-docker compose -f docker-compose.yml logs -f
-````
-
-Shutting down the containers:
-
-```shell
-docker compose -f docker-compose.yml down
-```
 
 ## Contributing
 
@@ -489,5 +392,4 @@ This project was generated with the [Python uv project template].
 [contributor guide]: https://github.com/arnesor/persfin/blob/main/CONTRIBUTING.md
 
 [Enable Banking]: https://www.enablebanking.com
-[Firefly III]: https://www.firefly-iii.org/
 [uv]: https://docs.astral.sh/uv/
