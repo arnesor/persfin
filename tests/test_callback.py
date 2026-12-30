@@ -185,4 +185,4 @@ def test_listener_is_closed_after_an_error(cert_dir: Path) -> None:
         port = listener.server_port
         raise RuntimeError("boom")
     with pytest.raises(ConnectionRefusedError):
-        socket.create_connection(("127.0.0.1", port), timeout=1)
+        socket.create_connection(("127.0.0.1", port), timeout=5)

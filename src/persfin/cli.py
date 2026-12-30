@@ -957,8 +957,8 @@ def _authenticate(banks: list[BankToAuth], cache: dict[str, BankSession]) -> Non
                 f"  ✓ Authenticated with {bank.aspsp_name}"
                 f" (session valid until {auth_result.valid_until.date()})"
             )
-
-    _save_session_cache(cache)
+            # Save now, so a problem with the next bank does not lose this login.
+            _save_session_cache(cache)
 
 
 def run_cli(

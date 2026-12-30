@@ -1,6 +1,7 @@
 """Temporary HTTPS listener that receives the redirect after a bank login."""
 
 import ssl
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -23,7 +24,9 @@ class CallbackListener(ThreadingHTTPServer):
     daemon_threads = True
     # Do not wait for idle browser connections when closing.
     block_on_close = False
-    # Fail when another program already uses the port.
+    # Fail when another program already uses the port. On Windows, reusing the
+    # address would let both programs listen on it.
+    allow_reuse_address = sys.platform != "win32"
     allow_reuse_port = False
 
     def __init__(self, port: int, tls: ssl.SSLContext) -> None:
@@ -89,7 +92,8 @@ class CallbackListener(ThreadingHTTPServer):
                     raise SystemExit(
                         "Timed out waiting for bank callback. Please try again."
                     )
-                self._condition.wait(remaining)
+                # Short waits, because Ctrl+C cannot interrupt one on Windows.
+                self._condition.wait(min(remaining, 0.5))
             result, self._result = self._result, None
         if "error" in result:
             reason = result.get("error_description") or result["error"]

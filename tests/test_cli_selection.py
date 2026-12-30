@@ -7,6 +7,7 @@ from pytest_mock import MockerFixture
 
 from persfin.cli import (
     _configured_sessions,
+    _load_session_cache,
     _prompt_account_multi_selection,
     _resolve_pocketsmith_mappings,
     _save_session_cache,
@@ -282,6 +283,41 @@ def test_missing_sessions_reauthenticate_each_configured_bank(
     assert [session.accounts for session in sessions] == [
         [account] for account in banks.values()
     ]
+
+
+def test_cancelled_second_login_keeps_the_first_session(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    account = _account("one", "NO11111111111", "Daily")
+    _use_config(monkeypatch, tmp_path, {"BankOne": account, "BankTwo": account})
+    mocker.patch("persfin.cli.get_aspsps", return_value=AspspsResponse(aspsps=[]))
+    mocker.patch(
+        "persfin.cli.start_auth",
+        return_value=AuthStartResult(
+            url="https://bank.test/auth",
+            valid_until=datetime.now(UTC) + timedelta(days=90),
+            state="state",
+        ),
+    )
+    listener = mocker.patch("persfin.cli.callback_listener").return_value
+    # A plain mock would return a truthy value and swallow the exception.
+    listener.__exit__.return_value = False
+    listener.__enter__.return_value.wait_for_code.side_effect = [
+        "code",
+        SystemExit("cancelled"),
+    ]
+    mocker.patch(
+        "persfin.cli.create_session",
+        return_value=SessionResponse(session_id="first", accounts=[account]),
+    )
+    mocker.patch("persfin.cli.webbrowser.open")
+
+    with pytest.raises(SystemExit, match="cancelled"):
+        run_cli()
+
+    saved = _load_session_cache()
+    assert list(saved) == ["BankOne|NO"]
+    assert saved["BankOne|NO"].session_id == "first"
 
 
 def test_valid_cached_session_never_opens_the_listener(
