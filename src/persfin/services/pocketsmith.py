@@ -58,6 +58,9 @@ class PossibleDuplicatesError(ValueError):
         self.count = count
 
 
+MISSING_ID_REASON = "missing a stable ID"
+
+
 @dataclass(frozen=True)
 class SkippedTransaction:
     """A bank transaction that could not be uploaded, and why."""
@@ -544,7 +547,7 @@ def sync_transactions(
             transaction.transaction_id
         ):
             missing_ids.append(transaction)
-            skipped.append(SkippedTransaction(transaction, "missing a stable ID"))
+            skipped.append(SkippedTransaction(transaction, MISSING_ID_REASON))
             continue
 
         details = merchant_details(transaction)

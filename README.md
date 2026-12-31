@@ -230,7 +230,9 @@ Push alerts are sent when:
 
 - the bank login ends in 14, 3 and 1 days, or has ended,
 - a sync fails and a retry did not help,
-- booked transactions could not be uploaded (only the count is sent),
+- booked transactions could not be uploaded
+  (only the count is sent),
+  but not until 3 days after booking if only a bank ID is missing, since the bank may still add it,
 - the upload was stopped because it would probably create duplicates.
 
 You need a 64-bit Raspberry Pi OS

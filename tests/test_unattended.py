@@ -273,7 +273,8 @@ def test_expiry_warning_is_sent_once_per_threshold(harness: Harness) -> None:
 
 
 def test_skipped_transactions_are_logged_and_alerted_once(harness: Harness) -> None:
-    harness.result = [_transaction(transaction_id=None)]
+    booked = (TODAY - timedelta(days=3)).isoformat()
+    harness.result = [_transaction(transaction_id=None, booking_date=booked)]
 
     run_sync(harness.job())
     run_sync(harness.job(), force=True)
@@ -283,6 +284,28 @@ def test_skipped_transactions_are_logged_and_alerted_once(harness: Harness) -> N
     assert "Secret" not in harness.alerts[0][1]
     assert "Secret shop" in harness.log()
     assert "Secret" not in harness.job().state_file.read_text()
+
+
+def test_recent_missing_id_is_logged_without_alert(harness: Harness) -> None:
+    booked = (TODAY - timedelta(days=2)).isoformat()
+    harness.result = [_transaction(transaction_id=None, booking_date=booked)]
+
+    assert run_sync(harness.job()) == 0
+
+    assert harness.alerts == []
+    assert "Skipped (missing a stable ID)" in harness.log()
+    # Not remembered as reported, so the alert is still sent if it stays skipped.
+    assert load_state(harness.job().state_file).reported_skips == {}
+
+
+def test_other_skip_reasons_alert_at_once(harness: Harness) -> None:
+    harness.result = [
+        _transaction(transaction_amount=Amount(amount="12.50", currency="EUR"))
+    ]
+
+    run_sync(harness.job())
+
+    assert len(harness.alerts) == 1
 
 
 def test_changed_ids_stop_the_upload(harness: Harness) -> None:
