@@ -21,6 +21,7 @@ Subsequent runs:
 
 import csv
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -85,6 +86,7 @@ from persfin.services.pocketsmith import (
 _CACHE_DIR = Path.home() / ".persfin"
 # Project root is three levels above this file: src/persfin/cli.py -> project root
 _DATA_DIR = Path(__file__).parent.parent.parent / "data"
+_sync_log = logging.getLogger("persfin.sync")
 
 
 def _make_cache_file() -> Path:
@@ -467,18 +469,25 @@ def _fetch_all_transactions(
     """Fetch every Enable Banking transaction page for an account."""
     transactions: list[Transaction] = []
     continuation_key: str | None = None
-    while True:
-        response = get_transactions(
-            account_uid=account_uid,
-            date_from=date_from,
-            continuation_key=continuation_key,
-        )
-        transactions.extend(response.transactions)
-        if on_page is not None:
-            on_page(transactions)
-        continuation_key = response.continuation_key
-        if not continuation_key:
-            return transactions
+    pages = 0
+    try:
+        while True:
+            response = get_transactions(
+                account_uid=account_uid,
+                date_from=date_from,
+                continuation_key=continuation_key,
+            )
+            pages += 1
+            transactions.extend(response.transactions)
+            if on_page is not None:
+                on_page(transactions)
+            continuation_key = response.continuation_key
+            if not continuation_key:
+                return transactions
+    finally:
+        # Also after a refusal, to show how much of the bank's limit was used.
+        # Only sync has a handler for this log, so other commands stay silent.
+        _sync_log.info("Bank pages downloaded: %d", pages)
 
 
 def _write_debug_csv(records: list[dict[str, object]], path: Path) -> None:

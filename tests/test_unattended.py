@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from persfin.cli import _match_configured_account
+from persfin.cli import _fetch_all_transactions, _match_configured_account
 from persfin.core.cli_config import (
     CliConfig,
     PocketSmithMapping,
@@ -24,6 +24,7 @@ from persfin.schemas.schemas import (
     Amount,
     BankSession,
     Transaction,
+    TransactionsResponse,
 )
 from persfin.unattended import (
     SyncJob,
@@ -199,6 +200,51 @@ def test_alerts_and_log_hide_ids_from_errors(harness: Harness) -> None:
         run_sync(harness.job())
 
     assert "secret" not in str(harness.alerts) + harness.log()
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            '{"error": "ASPSP_RATE_LIMIT_EXCEEDED", "message": "secret-uid"}',
+            "ASPSP_RATE_LIMIT_EXCEEDED",
+        ),
+        ('{"error": "Account secret-uid"}', "none"),
+        ('{"error": 429}', "none"),
+        ('["secret-uid"]', "none"),
+        ("secret-uid", "none"),
+    ],
+)
+def test_bank_error_code_is_logged_without_details(
+    harness: Harness, body: str, expected: str
+) -> None:
+    harness.result = _bank_error(429, body)
+
+    assert run_sync(harness.job()) == 1
+
+    assert f"Bank error code: {expected}\n" in harness.log()
+    assert "secret" not in harness.log()
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_downloaded_pages_are_logged(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    last = _bank_error(429) if refused else TransactionsResponse(transactions=[])
+    pages = iter([TransactionsResponse(transactions=[], continuation_key="next"), last])
+
+    def get_page(**_: object) -> TransactionsResponse:
+        page = next(pages)
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+    monkeypatch.setattr("persfin.cli.get_transactions", get_page)
+
+    code = run_sync(replace(harness.job(), fetch=_fetch_all_transactions))
+
+    assert code == int(refused)
+    assert f"Bank pages downloaded: {1 if refused else 2}\n" in harness.log()
 
 
 def test_unsent_alert_is_retried(harness: Harness) -> None:
