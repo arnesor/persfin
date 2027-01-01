@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import traceback
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from persfin.core.run_lock import RunInProgressError, exclusive_run
 from persfin.schemas.schemas import AccountRef, BankSession, Transaction
 from persfin.services.merchant import merchant_details
 from persfin.services.pocketsmith import (
+    MISSING_ID_REASON,
     PocketSmithClient,
     PocketSmithSyncResult,
     PossibleDuplicatesError,
@@ -34,6 +36,7 @@ WINDOW_DAYS = 14
 MAX_WINDOW_DAYS = 90
 EXPIRY_WARNING_DAYS = (1, 3, 14)
 LOG_RETENTION_DAYS = 90
+MISSING_ID_GRACE_DAYS = 3
 _CATCH_UP_OVERLAP_DAYS = 3
 _BANK_HOST = "enablebanking.com"
 _ENDED_SESSION_CODES = ("EXPIRED_SESSION", "CLOSED_SESSION", "REVOKED_SESSION")
@@ -295,6 +298,8 @@ def _as_problem(exc: Exception) -> SyncProblem:
         status = exc.response.status_code
         from_bank = exc.request.url.host.endswith(_BANK_HOST)
         service = "The bank service" if from_bank else "PocketSmith"
+        if from_bank:
+            _log.error("Bank error code: %s", _bank_error_code(exc.response))
         if from_bank and (
             status == 401
             or any(code in exc.response.text for code in _ENDED_SESSION_CODES)
@@ -308,6 +313,19 @@ def _as_problem(exc: Exception) -> SyncProblem:
         return SyncProblem("A network connection failed.", temporary=True)
     _log.error("%s", "".join(traceback.format_tb(exc.__traceback__)))
     return SyncProblem(f"Unexpected error: {type(exc).__name__}.")
+
+
+def _bank_error_code(response: httpx.Response) -> str:
+    """Return the code of a refused bank request, without any other details."""
+    try:
+        body = response.json()
+    except ValueError:
+        return "none"
+    code = body.get("error") if isinstance(body, dict) else None
+    # The rest of the body can hold account details, so accept only a plain code.
+    if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z_]{0,63}", code):
+        return code
+    return "none"
 
 
 def _handle_failure(
@@ -365,7 +383,7 @@ def _report_skipped(
     state.reported_skips = {
         key: seen for key, seen in state.reported_skips.items() if seen >= oldest
     }
-    keys = {_skip_key(item) for item in skipped}
+    keys = {_skip_key(item) for item in skipped if not _may_resolve(item, today)}
     new = keys - state.reported_skips.keys()
     if new and not _alert(
         job,
@@ -375,6 +393,15 @@ def _report_skipped(
     ):
         keys -= new
     state.reported_skips.update(dict.fromkeys(keys, today))
+
+
+def _may_resolve(item: SkippedTransaction, today: date) -> bool:
+    """Tell whether the bank may still add the missing ID, so an alert can wait."""
+    if item.reason != MISSING_ID_REASON:
+        return False
+    # Counted from the booking date, which is valid for this reason.
+    booked = date.fromisoformat(item.transaction.booking_date or "")
+    return today - booked < timedelta(days=MISSING_ID_GRACE_DAYS)
 
 
 def _skip_key(item: SkippedTransaction) -> str:

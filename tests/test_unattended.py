@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from persfin.cli import _match_configured_account
+from persfin.cli import _fetch_all_transactions, _match_configured_account
 from persfin.core.cli_config import (
     CliConfig,
     PocketSmithMapping,
@@ -24,6 +24,7 @@ from persfin.schemas.schemas import (
     Amount,
     BankSession,
     Transaction,
+    TransactionsResponse,
 )
 from persfin.unattended import (
     SyncJob,
@@ -201,6 +202,51 @@ def test_alerts_and_log_hide_ids_from_errors(harness: Harness) -> None:
     assert "secret" not in str(harness.alerts) + harness.log()
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            '{"error": "ASPSP_RATE_LIMIT_EXCEEDED", "message": "secret-uid"}',
+            "ASPSP_RATE_LIMIT_EXCEEDED",
+        ),
+        ('{"error": "Account secret-uid"}', "none"),
+        ('{"error": 429}', "none"),
+        ('["secret-uid"]', "none"),
+        ("secret-uid", "none"),
+    ],
+)
+def test_bank_error_code_is_logged_without_details(
+    harness: Harness, body: str, expected: str
+) -> None:
+    harness.result = _bank_error(429, body)
+
+    assert run_sync(harness.job()) == 1
+
+    assert f"Bank error code: {expected}\n" in harness.log()
+    assert "secret" not in harness.log()
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_downloaded_pages_are_logged(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    last = _bank_error(429) if refused else TransactionsResponse(transactions=[])
+    pages = iter([TransactionsResponse(transactions=[], continuation_key="next"), last])
+
+    def get_page(**_: object) -> TransactionsResponse:
+        page = next(pages)
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+    monkeypatch.setattr("persfin.cli.get_transactions", get_page)
+
+    code = run_sync(replace(harness.job(), fetch=_fetch_all_transactions))
+
+    assert code == int(refused)
+    assert f"Bank pages downloaded: {1 if refused else 2}\n" in harness.log()
+
+
 def test_unsent_alert_is_retried(harness: Harness) -> None:
     harness.result = _bank_error(401)
     harness.alert_error = httpx.ConnectError("down")
@@ -227,7 +273,8 @@ def test_expiry_warning_is_sent_once_per_threshold(harness: Harness) -> None:
 
 
 def test_skipped_transactions_are_logged_and_alerted_once(harness: Harness) -> None:
-    harness.result = [_transaction(transaction_id=None)]
+    booked = (TODAY - timedelta(days=3)).isoformat()
+    harness.result = [_transaction(transaction_id=None, booking_date=booked)]
 
     run_sync(harness.job())
     run_sync(harness.job(), force=True)
@@ -237,6 +284,28 @@ def test_skipped_transactions_are_logged_and_alerted_once(harness: Harness) -> N
     assert "Secret" not in harness.alerts[0][1]
     assert "Secret shop" in harness.log()
     assert "Secret" not in harness.job().state_file.read_text()
+
+
+def test_recent_missing_id_is_logged_without_alert(harness: Harness) -> None:
+    booked = (TODAY - timedelta(days=2)).isoformat()
+    harness.result = [_transaction(transaction_id=None, booking_date=booked)]
+
+    assert run_sync(harness.job()) == 0
+
+    assert harness.alerts == []
+    assert "Skipped (missing a stable ID)" in harness.log()
+    # Not remembered as reported, so the alert is still sent if it stays skipped.
+    assert load_state(harness.job().state_file).reported_skips == {}
+
+
+def test_other_skip_reasons_alert_at_once(harness: Harness) -> None:
+    harness.result = [
+        _transaction(transaction_amount=Amount(amount="12.50", currency="EUR"))
+    ]
+
+    run_sync(harness.job())
+
+    assert len(harness.alerts) == 1
 
 
 def test_changed_ids_stop_the_upload(harness: Harness) -> None:
